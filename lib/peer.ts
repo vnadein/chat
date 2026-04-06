@@ -197,15 +197,29 @@ export class PeerManager {
   async loadGroupKeys(): Promise<void> {
     try {
       const groups = await getGroups()
-      if (groups.length === 0) return  // No groups, nothing to load
+      if (groups.length === 0) return
 
       let selfPubKey: CryptoKey | null = null
       try {
         selfPubKey = await importPublicKey(this.keyPair!.publicKeyRaw)
       } catch (err) {
-        // publicKeyRaw may be corrupted or from an older incompatible key format
-        logger.warn("peer", `Could not import self public key (pubKeyRaw length: ${this.keyPair!.publicKeyRaw.length}), group decryption skipped: ${err instanceof Error ? err.message : String(err)}`)
-        return
+        // Fallback: regenerate the public key from the private key if import fails.
+        // This can happen when the stored publicKeyRaw is stale or from an older
+        // crypto implementation. We export the public key from the CryptoKey directly.
+        try {
+          const exported = await crypto.subtle.exportKey("spki", this.keyPair!.publicKey)
+          selfPubKey = await crypto.subtle.importKey(
+            "spki",
+            exported,
+            { name: "ECDH", namedCurve: "P-256" },
+            false,
+            ["deriveKey"]
+          )
+          logger.info("peer", "Successfully re-exported and re-imported self public key for group decryption")
+        } catch (exportErr) {
+          logger.warn("peer", `Could not derive self public key for group decryption. Groups will work once peer connections are established. Error: ${exportErr instanceof Error ? exportErr.message : String(exportErr)}`)
+          return
+        }
       }
       for (const group of groups) {
         if (group.encryptedGroupKey && group.creator !== this.myId) {
@@ -219,7 +233,7 @@ export class PeerManager {
             }
           }
         } else if (group.creator === this.myId && group.encryptedGroupKey) {
-          const selfSharedKey = await deriveSharedKey(this.keyPair!.privateKey, selfPubKey)
+          const selfSharedKey = await deriveSharedKey(this.keyPair!.privateKey, selfPubKey!)
           try {
             const groupKey = await decryptGroupKeyForMember(group.encryptedGroupKey, selfSharedKey)
             this.groupKeys.set(group.id, groupKey)
@@ -229,7 +243,8 @@ export class PeerManager {
         }
       }
     } catch (err) {
-      logger.error("peer", "Failed to load group keys", err)
+      // Non-fatal: group key loading failure should NOT block app startup
+      logger.error("peer", "Failed to load group keys (non-fatal, groups will work after peer connections)", err)
     }
   }
 
