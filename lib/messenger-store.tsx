@@ -789,17 +789,14 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   const register = useCallback(
     async (username: string): Promise<string> => {
       const secretKey = generateSecretKey();
-      const { record, keyPair, signingKeyPair } = await registerIdentity(username, secretKey);
+      const { record } = await registerIdentity(username, secretKey);
       // Initialize secure storage with secretKey as the derivation PIN
       await secureInit(secretKey);
       await secureSet("secretKey", secretKey);
       // Don't start full session yet — wait for user to confirm they saved the key.
       // We set pendingUsername so Onboarding knows registration is in progress.
-      // myIdentity is NOT set yet — it will be set in finalizeRegistration().
+      // finalizeRegistration() will re-derive keys from stored identity + secretKey.
       setPendingUsername(username);
-      // Store keyPairs in a ref for later session start
-      (peerManager as unknown as { _pendingKeyPair?: KeyPair; _pendingSigningKeyPair?: SigningKeyPair })._pendingKeyPair = keyPair;
-      (peerManager as unknown as { _pendingKeyPair?: KeyPair; _pendingSigningKeyPair?: SigningKeyPair })._pendingSigningKeyPair = signingKeyPair;
       return secretKey;
     },
     []
@@ -807,21 +804,24 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
 
   const finalizeRegistration = useCallback(
     async () => {
-      const keyPair = (peerManager as unknown as { _pendingKeyPair?: KeyPair })._pendingKeyPair;
-      const signingKeyPair = (peerManager as unknown as { _pendingSigningKeyPair?: SigningKeyPair })._pendingSigningKeyPair;
-      if (!pendingUsername || !keyPair || !signingKeyPair) return;
+      if (!pendingUsername) return;
       const stored = loadStoredIdentity();
       if (!stored || stored.username !== pendingUsername) return;
-      // IMPORTANT: Initialize secure storage BEFORE starting session
-      // This ensures secureSet("secretKey", ...) succeeds even if startSession fails
+      // IMPORTANT: Re-derive keys from stored identity, NOT from in-memory CryptoKey refs.
+      // CryptoKey objects are non-serializable and get lost on HMR/module reload.
+      // The secretKey was already saved to secure storage in register(), so we can
+      // unwrap the keys from the stored identity just like a normal login.
       const secretKey = await secureGet("secretKey");
-      if (secretKey) {
-        await secureInit(secretKey);
-      }
+      if (!secretKey) throw new Error("Secret key not found in secure storage. Registration incomplete.");
+      await secureInit(secretKey);
+      const { keyPair, signingKeyPair } = await loginIdentity(stored.username, secretKey);
       await startSession(stored, keyPair, signingKeyPair);
       setPendingUsername(null);
-      delete (peerManager as unknown as { _pendingKeyPair?: KeyPair; _pendingSigningKeyPair?: SigningKeyPair })._pendingKeyPair;
-      delete (peerManager as unknown as { _pendingKeyPair?: KeyPair; _pendingSigningKeyPair?: SigningKeyPair })._pendingSigningKeyPair;
+      // Clean up pending refs (may already be undefined after HMR)
+      try {
+        delete (peerManager as unknown as Record<string, unknown>)._pendingKeyPair;
+        delete (peerManager as unknown as Record<string, unknown>)._pendingSigningKeyPair;
+      } catch { /* ignore */ }
     },
     [startSession, pendingUsername]
   );

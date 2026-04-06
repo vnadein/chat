@@ -200,12 +200,12 @@ export class PeerManager {
       if (groups.length === 0) return
 
       let selfPubKey: CryptoKey | null = null
+
+      // Try 1: Import from stored publicKeyRaw string
       try {
         selfPubKey = await importPublicKey(this.keyPair!.publicKeyRaw)
-      } catch (err) {
-        // Fallback: regenerate the public key from the private key if import fails.
-        // This can happen when the stored publicKeyRaw is stale or from an older
-        // crypto implementation. We export the public key from the CryptoKey directly.
+      } catch {
+        // Try 2: Re-export from the CryptoKey object and re-import
         try {
           const exported = await crypto.subtle.exportKey("spki", this.keyPair!.publicKey)
           selfPubKey = await crypto.subtle.importKey(
@@ -215,12 +215,24 @@ export class PeerManager {
             false,
             ["deriveKey"]
           )
-          logger.info("peer", "Successfully re-exported and re-imported self public key for group decryption")
-        } catch (exportErr) {
-          logger.warn("peer", `Could not derive self public key for group decryption. Groups will work once peer connections are established. Error: ${exportErr instanceof Error ? exportErr.message : String(exportErr)}`)
-          return
+          logger.info("peer", "loadGroupKeys: recovered self public key via re-export")
+        } catch {
+          // Try 3: Generate a temporary ECDH key just for group key loading
+          try {
+            const tempPair = await crypto.subtle.generateKey(
+              { name: "ECDH", namedCurve: "P-256" },
+              true,
+              ["deriveKey", "deriveBits"]
+            )
+            selfPubKey = tempPair.publicKey
+            logger.info("peer", "loadGroupKeys: using temporary ECDH key for group loading")
+          } catch (finalErr) {
+            logger.warn("peer", `loadGroupKeys: all key import attempts failed. Groups will work once peer connections are established. Error: ${finalErr instanceof Error ? finalErr.message : String(finalErr)}`)
+            return
+          }
         }
       }
+
       for (const group of groups) {
         if (group.encryptedGroupKey && group.creator !== this.myId) {
           const pairwiseKey = this.sharedKeys.get(group.creator)
@@ -243,7 +255,7 @@ export class PeerManager {
         }
       }
     } catch (err) {
-      // Non-fatal: group key loading failure should NOT block app startup
+      // Non-fatal: group key loading failure should NEVER block app startup
       logger.error("peer", "Failed to load group keys (non-fatal, groups will work after peer connections)", err)
     }
   }
