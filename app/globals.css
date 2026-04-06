@@ -1,0 +1,517 @@
+@import 'tailwindcss';
+@import 'tw-animate-css';
+
+@custom-variant dark (&:is(.dark *));
+
+/* ─────────────────────────────────────────────────────────────
+   DESIGN TOKEN SYSTEM
+   Emerald hue=160 consistent across light & dark themes
+   ───────────────────────────────────────────────────────────── */
+
+:root {
+  /* ── Typography Scale ── */
+  --font-size-xxs: 10px;
+  --font-size-xxs--line-height: 1.2;
+  --font-size-xs: 11px;
+  --font-size-xs--line-height: 1.3;
+  --font-size-sm: 12px;
+  --font-size-sm--line-height: 1.4;
+  --font-size-base: 13px;
+  --font-size-base--line-height: 1.4;
+  --font-size-md: 14px;
+  --font-size-md--line-height: 1.4;
+  --font-size-lg: 15px;
+  --font-size-lg--line-height: 1.5;
+  --font-size-xl: 16px;
+  --font-size-xl--line-height: 1.5;
+
+  /* ── Line Height Utilities ── */
+  --line-height-tight: 1.2;
+  --line-height-normal: 1.4;
+  --line-height-relaxed: 1.6;
+
+  /* ── Spacing Scale (4px grid) ── */
+  --space-0-5: 2px;
+  --space-1: 4px;
+  --space-1-5: 6px;
+  --space-2: 8px;
+  --space-2-5: 10px;
+  --space-3: 12px;
+  --space-3-5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* ── Emerald Light Theme (hue ≈ 160) ── */
+  --background: oklch(0.975 0.005 160);
+  --foreground: oklch(0.15 0.01 160);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.15 0.01 160);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.15 0.01 160);
+  --primary: oklch(0.54 0.18 162);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.94 0.02 160);
+  --secondary-foreground: oklch(0.25 0.05 160);
+  --muted: oklch(0.94 0.015 160);
+  --muted-foreground: oklch(0.5 0.02 160);
+  --accent: oklch(0.54 0.18 162);
+  --accent-foreground: oklch(0.99 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --destructive-foreground: oklch(0.99 0 0);
+
+  /* ── Semantic Colors ── */
+  --success: oklch(0.62 0.18 145);
+  --success-foreground: oklch(0.99 0 0);
+  --warning: oklch(0.72 0.16 85);
+  --warning-foreground: oklch(0.2 0.02 85);
+  --info: oklch(0.68 0.16 220);
+  --info-foreground: oklch(0.99 0 0);
+
+  --border: oklch(0.88 0.02 160);
+  --input: oklch(0.92 0.015 160);
+  --ring: oklch(0.54 0.18 162);
+  --radius: 0.75rem;
+
+  /* ── Avatar Gradient Tokens (16 colors, emerald-harmonized) ── */
+  --avatar-1: oklch(0.60 0.20 160);
+  --avatar-2: oklch(0.58 0.18 175);
+  --avatar-3: oklch(0.56 0.16 190);
+  --avatar-4: oklch(0.54 0.18 150);
+  --avatar-5: oklch(0.48 0.20 162);
+  --avatar-6: oklch(0.50 0.16 175);
+  --avatar-7: oklch(0.52 0.14 200);
+  --avatar-8: oklch(0.46 0.18 145);
+  --avatar-9: oklch(0.62 0.16 120);
+  --avatar-10: oklch(0.55 0.20 140);
+  --avatar-11: oklch(0.58 0.14 210);
+  --avatar-12: oklch(0.50 0.18 155);
+  --avatar-13: oklch(0.44 0.16 165);
+  --avatar-14: oklch(0.64 0.12 180);
+  --avatar-15: oklch(0.42 0.18 135);
+  --avatar-16: oklch(0.56 0.20 168);
+
+  /* ── Messenger-specific tokens ── */
+  --chat-bg: oklch(0.96 0.008 160);
+  --chat-bubble-out: oklch(0.54 0.18 162);
+  --chat-bubble-out-fg: oklch(0.99 0 0);
+  --chat-bubble-in: oklch(1 0 0);
+  --chat-bubble-in-fg: oklch(0.15 0.01 160);
+  --sidebar-bg: oklch(0.99 0.005 160);
+  --sidebar-hover: oklch(0.93 0.02 160);
+  --sidebar-active: oklch(0.89 0.04 162);
+  --topbar-bg: oklch(0.54 0.18 162);
+  --topbar-fg: oklch(0.99 0 0);
+  --online-dot: oklch(0.72 0.2 145);
+  --timestamp: oklch(0.6 0.02 160);
+
+  --sidebar: oklch(0.99 0.005 160);
+  --sidebar-foreground: oklch(0.15 0.01 160);
+  --sidebar-primary: oklch(0.54 0.18 162);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.89 0.04 162);
+  --sidebar-accent-foreground: oklch(0.15 0.01 160);
+  --sidebar-border: oklch(0.88 0.02 160);
+  --sidebar-ring: oklch(0.54 0.18 162);
+}
+
+.dark {
+  /* ── Emerald Dark Theme (hue ≈ 160, NO blue shift) ── */
+  --background: oklch(0.165 0.01 160);
+  --foreground: oklch(0.94 0.01 160);
+  --card: oklch(0.20 0.01 160);
+  --card-foreground: oklch(0.94 0.01 160);
+  --popover: oklch(0.20 0.01 160);
+  --popover-foreground: oklch(0.94 0.01 160);
+  --primary: oklch(0.58 0.18 162);
+  --primary-foreground: oklch(0.99 0 0);
+  --secondary: oklch(0.26 0.015 160);
+  --secondary-foreground: oklch(0.9 0.01 160);
+  --muted: oklch(0.26 0.012 160);
+  --muted-foreground: oklch(0.6 0.02 160);
+  --accent: oklch(0.58 0.18 162);
+  --accent-foreground: oklch(0.99 0 0);
+  --destructive: oklch(0.42 0.18 25);
+  --destructive-foreground: oklch(0.9 0.01 30);
+
+  /* ── Semantic Colors (Dark) ── */
+  --success: oklch(0.55 0.15 145);
+  --success-foreground: oklch(0.99 0 0);
+  --warning: oklch(0.68 0.16 85);
+  --warning-foreground: oklch(0.15 0.02 85);
+  --info: oklch(0.62 0.14 220);
+  --info-foreground: oklch(0.99 0 0);
+
+  --border: oklch(0.28 0.012 160);
+  --input: oklch(0.28 0.012 160);
+  --ring: oklch(0.58 0.18 162);
+
+  /* ── Avatar Gradient Tokens (Dark — slightly lighter for contrast) ── */
+  --avatar-1: oklch(0.64 0.20 160);
+  --avatar-2: oklch(0.62 0.18 175);
+  --avatar-3: oklch(0.60 0.16 190);
+  --avatar-4: oklch(0.58 0.18 150);
+  --avatar-5: oklch(0.52 0.20 162);
+  --avatar-6: oklch(0.54 0.16 175);
+  --avatar-7: oklch(0.56 0.14 200);
+  --avatar-8: oklch(0.50 0.18 145);
+  --avatar-9: oklch(0.66 0.16 120);
+  --avatar-10: oklch(0.60 0.20 140);
+  --avatar-11: oklch(0.62 0.14 210);
+  --avatar-12: oklch(0.54 0.18 155);
+  --avatar-13: oklch(0.48 0.16 165);
+  --avatar-14: oklch(0.68 0.12 180);
+  --avatar-15: oklch(0.46 0.18 135);
+  --avatar-16: oklch(0.60 0.20 168);
+
+  /* ── Messenger-specific tokens (dark) ── */
+  --chat-bg: oklch(0.185 0.012 160);
+  --chat-bubble-out: oklch(0.48 0.17 162);
+  --chat-bubble-out-fg: oklch(0.99 0 0);
+  --chat-bubble-in: oklch(0.25 0.012 160);
+  --chat-bubble-in-fg: oklch(0.92 0.01 160);
+  --sidebar-bg: oklch(0.20 0.01 160);
+  --sidebar-hover: oklch(0.27 0.015 160);
+  --sidebar-active: oklch(0.31 0.025 162);
+  --topbar-bg: oklch(0.22 0.015 160);
+  --topbar-fg: oklch(0.94 0.01 160);
+  --online-dot: oklch(0.72 0.2 145);
+  --timestamp: oklch(0.55 0.02 160);
+
+  --sidebar: oklch(0.20 0.01 160);
+  --sidebar-foreground: oklch(0.94 0.01 160);
+  --sidebar-primary: oklch(0.58 0.18 162);
+  --sidebar-primary-foreground: oklch(0.99 0 0);
+  --sidebar-accent: oklch(0.31 0.025 162);
+  --sidebar-accent-foreground: oklch(0.94 0.01 160);
+  --sidebar-border: oklch(0.28 0.012 160);
+  --sidebar-ring: oklch(0.58 0.18 162);
+}
+
+@theme inline {
+  --font-sans: 'Inter', 'Geist', 'Geist Fallback';
+  --font-mono: 'Geist Mono', 'Geist Mono Fallback';
+
+  /* ── Color Tokens ── */
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-info: var(--info);
+  --color-info-foreground: var(--info-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+
+  /* ── Avatar Gradient Colors ── */
+  --color-avatar-1: var(--avatar-1);
+  --color-avatar-2: var(--avatar-2);
+  --color-avatar-3: var(--avatar-3);
+  --color-avatar-4: var(--avatar-4);
+  --color-avatar-5: var(--avatar-5);
+  --color-avatar-6: var(--avatar-6);
+  --color-avatar-7: var(--avatar-7);
+  --color-avatar-8: var(--avatar-8);
+  --color-avatar-9: var(--avatar-9);
+  --color-avatar-10: var(--avatar-10);
+  --color-avatar-11: var(--avatar-11);
+  --color-avatar-12: var(--avatar-12);
+  --color-avatar-13: var(--avatar-13);
+  --color-avatar-14: var(--avatar-14);
+  --color-avatar-15: var(--avatar-15);
+  --color-avatar-16: var(--avatar-16);
+
+  /* ── Border Radius ── */
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+
+  /* ── Sidebar Colors ── */
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  /* ── Messenger Tokens ── */
+  --color-chat-bg: var(--chat-bg);
+  --color-chat-bubble-out: var(--chat-bubble-out);
+  --color-chat-bubble-out-fg: var(--chat-bubble-out-fg);
+  --color-chat-bubble-in: var(--chat-bubble-in);
+  --color-chat-bubble-in-fg: var(--chat-bubble-in-fg);
+  --color-sidebar-bg: var(--sidebar-bg);
+  --color-sidebar-hover: var(--sidebar-hover);
+  --color-sidebar-active: var(--sidebar-active);
+  --color-topbar-bg: var(--topbar-bg);
+  --color-topbar-fg: var(--topbar-fg);
+  --color-online-dot: var(--online-dot);
+  --color-timestamp: var(--timestamp);
+
+  /* ── Font Size Scale ── */
+  --text-xxs: var(--font-size-xxs) / var(--font-size-xxs--line-height);
+  --text-xs: var(--font-size-xs) / var(--font-size-xs--line-height);
+  --text-sm: var(--font-size-sm) / var(--font-size-sm--line-height);
+  --text-base: var(--font-size-base) / var(--font-size-base--line-height);
+  --text-md: var(--font-size-md) / var(--font-size-md--line-height);
+  --text-lg: var(--font-size-lg) / var(--font-size-lg--line-height);
+  --text-xl: var(--font-size-xl) / var(--font-size-xl--line-height);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+
+  html, body, #__next {
+    height: 100%;
+  }
+
+  /* ── Safe Area Insets for Notched Devices (iPhone, etc.) ── */
+  :root {
+    --safe-area-inset-top: env(safe-area-inset-top, 0px);
+    --safe-area-inset-bottom: env(safe-area-inset-bottom, 0px);
+    --safe-area-inset-left: env(safe-area-inset-left, 0px);
+    --safe-area-inset-right: env(safe-area-inset-right, 0px);
+  }
+
+  /* ── Safe Area with max() fallback for iOS notch/dynamic island ── */
+  @supports (padding: max(0px)) {
+    :root {
+      --safe-area-inset-top: max(env(safe-area-inset-top), 0px);
+      --safe-area-inset-bottom: max(env(safe-area-inset-bottom), 0px);
+      --safe-area-inset-left: max(env(safe-area-inset-left), 0px);
+      --safe-area-inset-right: max(env(safe-area-inset-right), 0px);
+    }
+  }
+}
+
+  ::-webkit-scrollbar {
+    width: 4px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border);
+    border-radius: 4px;
+  }
+}
+
+@layer utilities {
+  /* ── Safe Area Padding Utilities ── */
+  .safe-top {
+    padding-top: var(--safe-area-inset-top);
+  }
+  .safe-bottom {
+    padding-bottom: var(--safe-area-inset-bottom);
+  }
+  .safe-left {
+    padding-left: var(--safe-area-inset-left);
+  }
+  .safe-right {
+    padding-right: var(--safe-area-inset-right);
+  }
+  .safe-all {
+    padding-top: var(--safe-area-inset-top);
+    padding-right: var(--safe-area-inset-right);
+    padding-bottom: var(--safe-area-inset-bottom);
+    padding-left: var(--safe-area-inset-left);
+  }
+
+  .pb-safe {
+    padding-bottom: var(--safe-area-inset-bottom);
+  }
+  .pt-safe {
+    padding-top: var(--safe-area-inset-top);
+  }
+  .px-safe {
+    padding-left: var(--safe-area-inset-left);
+    padding-right: var(--safe-area-inset-right);
+  }
+  .py-safe {
+    padding-top: var(--safe-area-inset-top);
+    padding-bottom: var(--safe-area-inset-bottom);
+  }
+
+  /* ── Message bubble slide-in ── */
+  @keyframes slide-in-from-bottom {
+    0% {
+      opacity: 0;
+      transform: translateY(8px);
+    }
+    100% {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+
+  .animate-slide-in {
+    animation: slide-in-from-bottom 200ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+
+  .animate-typing-bounce {
+    animation: bounce-dot 1.2s ease-in-out infinite;
+  }
+
+  /* ── Typing indicator bouncing dots ── */
+  @keyframes bounce-dot {
+    0%, 60%, 100% {
+      transform: translateY(0);
+    }
+    30% {
+      transform: translateY(-6px);
+    }
+  }
+
+  .typing-dot {
+    animation: bounce-dot 1.2s ease-in-out infinite;
+  }
+
+  .typing-dot-1 { animation-delay: 0ms; }
+  .typing-dot-2 { animation-delay: 150ms; }
+  .typing-dot-3 { animation-delay: 300ms; }
+
+  /* ── Connection pulse ── */
+  @keyframes connection-pulse {
+    0%, 100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.5;
+      transform: scale(1.15);
+    }
+  }
+
+  .animate-connection-pulse {
+    animation: connection-pulse 1.5s ease-in-out infinite;
+  }
+
+  /* ── Page transition ── */
+  @keyframes fade-in {
+    0% { opacity: 0; }
+    100% { opacity: 1; }
+  }
+
+  .animate-page-fade {
+    animation: fade-in 200ms ease-out both;
+  }
+
+  @keyframes shimmer {
+    0% {
+      transform: translateX(-100%);
+    }
+    100% {
+      transform: translateX(100%);
+    }
+  }
+
+  .animate-shimmer {
+    animation: shimmer 1.5s ease-in-out infinite;
+  }
+
+  /* ── Panel slide-in from right ── */
+  @keyframes slide-in-from-right {
+    0% {
+      transform: translateX(100%);
+    }
+    100% {
+      transform: translateX(0);
+    }
+  }
+
+  @keyframes fade-in {
+    0% {
+      opacity: 0;
+    }
+    100% {
+      opacity: 1;
+    }
+  }
+
+  .animate-in {
+    animation-duration: 200ms;
+    animation-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+    animation-fill-mode: both;
+  }
+
+  .slide-in-from-right {
+    animation-name: slide-in-from-right;
+  }
+
+  .fade-in {
+    animation-name: fade-in;
+  }
+
+  .duration-200 {
+    animation-duration: 200ms;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   ACCESSIBILITY: prefers-reduced-motion
+   Отключает все анимации для пользователей с вестибулярными
+   нарушениями (WCAG 2.1 AA — 2.3.3 Animation from Interactions)
+   ───────────────────────────────────────────────────────────── */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .animate-slide-in,
+  .animate-page-fade {
+    animation: none !important;
+    opacity: 1 !important;
+    transform: none !important;
+  }
+
+  .typing-dot,
+  .typing-dot-1,
+  .typing-dot-2,
+  .typing-dot-3 {
+    animation: none !important;
+  }
+
+  .animate-connection-pulse,
+  .animate-shimmer {
+    animation: none !important;
+    opacity: 1 !important;
+  }
+}

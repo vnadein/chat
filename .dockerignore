@@ -1,0 +1,44 @@
+# Dependencies
+node_modules
+
+# Build outputs
+.next
+out
+dist
+
+# Data & databases
+data
+*.db
+*.db-wal
+*.db-shm
+
+# Logs
+*.log
+
+# Environment & secrets
+.env
+.env.local
+.env.*.local
+
+# Test coverage
+coverage
+
+# Version control
+.git
+
+# IDE & editor files
+.vscode
+.idea
+*.swp
+*.swo
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Documentation (not needed in production)
+*.md
+!README.md
+
+# Qwen Code
+.qwen

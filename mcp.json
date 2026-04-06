@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "sqlite": {
+      "command": "npx",
+      "args": ["-y", "@egoist/sqlite-mcp"],
+      "env": {
+        "DATABASE_URL": "file:./data/peers.db"
+      },
+      "disabled": false,
+      "autoApprove": [],
+      "description": "SQLite database access for Jimmix messenger peer/contact data"
+    },
+    "playwright": {
+      "command": "npx",
+      "args": ["-y", "@microsoft/playwright-mcp@latest"],
+      "disabled": false,
+      "autoApprove": [],
+      "description": "Browser automation for testing Jimmix messenger UI"
+    }
+  }
+}

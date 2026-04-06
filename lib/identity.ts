@@ -1,0 +1,570 @@
+/**
+ * Persistent identity system for Cipher messenger.
+ *
+ * Identity components:
+ *   - @username   — chosen by user, e.g. "@alice"
+ *   - peerId      — deterministic SHA-256(@username), hex string, permanent
+ *   - secretKey   — 24-char base58 random string shown once at registration
+ *                   acts as the password to encrypt/unlock the ECDH key pair
+ *   - keyPair     — ECDH P-256 key pair, private key AES-KW-wrapped with
+ *                   a key derived from secretKey via PBKDF2
+ *
+ * Storage (localStorage):
+ *   jimmix:identity  — { username, peerId, wrappedPrivateKey, publicKeyRaw, salt }
+ *
+ * Cross-device login:
+ *   User enters @username + secretKey → derives same wrapping key → unwraps private key.
+ *   peerId is always re-derived from @username so it never changes.
+ */
+
+import { generateKeyPair, type KeyPair } from "./crypto"
+import { split, combine, shareToBase64, shareFromBase64, type Share } from "./shamir"
+
+// Re-export for external use
+export { split, combine, shareToBase64, shareFromBase64, type Share }
+
+export interface IdentityRecord {
+  username: string          // e.g. "alice" (without @)
+  peerId: string            // hex SHA-256 of "@alice", first 16 chars
+  publicKeyRaw: string      // base64 SPKI — sent to signaling server
+  wrappedPrivateKey: string // base64, private key wrapped with AES-KW
+  salt: string              // base64, 16-byte PBKDF2 salt
+  avatar?: string           // base64 data URL of profile picture
+  displayName?: string      // optional display name shown to contacts
+}
+
+const STORAGE_KEY = "jimmix:identity"
+
+// ── Derive peerId from username ──────────────────────────────────────────────
+
+/**
+ * Deterministically derive a peerId from @username.
+ * Result is hex-encoded first 16 bytes of SHA-256("@username").
+ */
+export async function derivepeerId(username: string): Promise<string> {
+  const normalized = `@${username.toLowerCase().replace(/^@+/, "")}`
+  const encoded = new TextEncoder().encode(normalized)
+  const hashBuffer = await crypto.subtle.digest("SHA-256", encoded)
+  return Array.from(new Uint8Array(hashBuffer))
+    .slice(0, 16)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("")
+}
+
+// ── Secret key generation ────────────────────────────────────────────────────
+
+const BASE58_CHARS = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+
+/** Generate a cryptographically random 24-char base58 secret key */
+export function generateSecretKey(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(18))
+  let result = ""
+  for (const byte of bytes) {
+    result += BASE58_CHARS[byte % BASE58_CHARS.length]
+  }
+  // Format as XXXX-XXXX-XXXX-XXXX-XXXX-XXXX for readability
+  return result.match(/.{1,4}/g)!.join("-")
+}
+
+// ── Key wrapping with password ───────────────────────────────────────────────
+
+/**
+ * Derives an AES-GCM-256 key from the user's secret key + salt via PBKDF2.
+ * We use AES-GCM (not AES-KW) because AES-KW only accepts inputs that are
+ * multiples of 8 bytes AND at least 16 bytes — PKCS8-exported ECDH P-256
+ * private keys are 138 bytes (not a multiple of 8), causing the KW error.
+ */
+async function deriveEncryptionKey(secretKey: string, salt: Uint8Array): Promise<CryptoKey> {
+  const raw = new TextEncoder().encode(secretKey.replace(/-/g, ""))
+  const base = await crypto.subtle.importKey("raw", raw, "PBKDF2", false, ["deriveKey"])
+  return crypto.subtle.deriveKey(
+    { name: "PBKDF2", salt, iterations: 200_000, hash: "SHA-256" },
+    base,
+    { name: "AES-GCM", length: 256 },
+    false,
+    ["encrypt", "decrypt"]
+  )
+}
+
+/**
+ * Export ECDH private key as PKCS8, then AES-GCM encrypt it with the derived key.
+ * Returns base64( iv[12] + ciphertext ).
+ */
+async function wrapPrivateKey(privateKey: CryptoKey, secretKey: string, salt: Uint8Array): Promise<string> {
+  const encKey = await deriveEncryptionKey(secretKey, salt)
+  const pkcs8 = await crypto.subtle.exportKey("pkcs8", privateKey)
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, encKey, pkcs8)
+  const out = new Uint8Array(12 + ciphertext.byteLength)
+  out.set(iv, 0)
+  out.set(new Uint8Array(ciphertext), 12)
+  return btoa(String.fromCharCode(...out))
+}
+
+/**
+ * Reverse: AES-GCM decrypt the blob, then re-import the raw PKCS8 bytes as an ECDH key.
+ */
+async function unwrapPrivateKey(
+  wrappedBase64: string,
+  secretKey: string,
+  salt: Uint8Array
+): Promise<CryptoKey> {
+  const encKey = await deriveEncryptionKey(secretKey, salt)
+  const data = Uint8Array.from(atob(wrappedBase64), (c) => c.charCodeAt(0))
+  const iv = data.slice(0, 12)
+  const ciphertext = data.slice(12)
+  const pkcs8 = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, encKey, ciphertext)
+  return crypto.subtle.importKey(
+    "pkcs8",
+    pkcs8,
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveKey"]
+  )
+}
+
+// ── Register ─────────────────────────────────────────────────────────────────
+
+/**
+ * Create a new identity. Generates ECDH key pair, wraps it with secretKey.
+ * Persists to localStorage.
+ */
+export async function registerIdentity(
+  username: string,
+  secretKey: string
+): Promise<{ record: IdentityRecord; keyPair: KeyPair }> {
+  const clean = username.toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9_]/g, "")
+  if (!clean) throw new Error("Invalid username")
+
+  const peerId = await derivepeerId(clean)
+  const keyPair = await generateKeyPair()
+
+  const salt = crypto.getRandomValues(new Uint8Array(16))
+  const saltBase64 = btoa(String.fromCharCode(...salt))
+  const wrappedPrivateKey = await wrapPrivateKey(keyPair.privateKey, secretKey, salt)
+
+  const record: IdentityRecord = {
+    username: clean,
+    peerId,
+    publicKeyRaw: keyPair.publicKeyRaw,
+    wrappedPrivateKey,
+    salt: saltBase64,
+  }
+
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
+  }
+
+  return { record, keyPair }
+}
+
+// ── Login ─────────────────────────────────────────────────────────────────────
+
+/**
+ * Log in with @username + secretKey.
+ * If a local record exists and username matches, unwrap from it.
+ * Otherwise just re-derive peerId and reconstruct using stored wrapped key.
+ * Throws if secretKey is wrong (AES-KW unwrap will fail).
+ */
+export async function loginIdentity(
+  username: string,
+  secretKey: string
+): Promise<{ record: IdentityRecord; keyPair: KeyPair }> {
+  const clean = username.toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9_]/g, "")
+  if (!clean) throw new Error("Invalid username")
+
+  const peerId = await derivepeerId(clean)
+  const stored = loadStoredIdentity()
+
+  let record: IdentityRecord
+  if (stored && stored.username === clean) {
+    // same device — use stored record
+    record = stored
+  } else {
+    // different device — we need a stored record to have been imported
+    // In practice user must have the wrapped key from their original device,
+    // or they registered already (this scenario: they have the stored record
+    // from a previous login on this device).
+    // If nothing stored, we cannot log in without the wrapped key.
+    throw new Error("No identity found for this username on this device. Register first or import your identity.")
+  }
+
+  if (record.peerId !== peerId) {
+    throw new Error("Username does not match stored identity.")
+  }
+
+  const salt = Uint8Array.from(atob(record.salt), (c) => c.charCodeAt(0))
+  let privateKey: CryptoKey
+  try {
+    privateKey = await unwrapPrivateKey(record.wrappedPrivateKey, secretKey, salt)
+  } catch {
+    throw new Error("Wrong secret key. Please try again.")
+  }
+
+  // Re-import public key
+  const { importPublicKey } = await import("./crypto")
+  const publicKey = await importPublicKey(record.publicKeyRaw)
+  const keyPair: KeyPair = { publicKey, privateKey, publicKeyRaw: record.publicKeyRaw }
+
+  // Persist (update) on this device
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
+  }
+
+  return { record, keyPair }
+}
+
+// ── Cross-device: export / import identity bundle ─���──────────────────────────
+
+/**
+ * Export identity as a JSON bundle for import on another device.
+ * The private key is ALREADY wrapped by the user's secretKey,
+ * so this bundle is safe to transfer — as long as the secretKey stays secret.
+ */
+export function exportIdentityBundle(record: IdentityRecord): string {
+  return btoa(JSON.stringify(record))
+}
+
+/**
+ * Import an identity bundle from another device.
+ * Verifies with secretKey and saves locally.
+ */
+export async function importIdentityBundle(
+  bundle: string,
+  secretKey: string
+): Promise<{ record: IdentityRecord; keyPair: KeyPair }> {
+  let record: IdentityRecord
+  try {
+    record = JSON.parse(atob(bundle)) as IdentityRecord
+  } catch {
+    throw new Error("Invalid identity bundle.")
+  }
+
+  const salt = Uint8Array.from(atob(record.salt), (c) => c.charCodeAt(0))
+  let privateKey: CryptoKey
+  try {
+    privateKey = await unwrapPrivateKey(record.wrappedPrivateKey, secretKey, salt)
+  } catch {
+    throw new Error("Wrong secret key for this identity bundle.")
+  }
+
+  const { importPublicKey } = await import("./crypto")
+  const publicKey = await importPublicKey(record.publicKeyRaw)
+  const keyPair: KeyPair = { publicKey, privateKey, publicKeyRaw: record.publicKeyRaw }
+
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
+  }
+
+  return { record, keyPair }
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+
+export function loadStoredIdentity(): IdentityRecord | null {
+  if (typeof localStorage === "undefined") return null
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return null
+    return JSON.parse(raw) as IdentityRecord
+  } catch {
+    return null
+  }
+}
+
+export function saveProfileUpdate(updates: { avatar?: string | null; displayName?: string | null }): void {
+  if (typeof localStorage !== "undefined") {
+    const raw = localStorage.getItem(STORAGE_KEY)
+    if (!raw) return
+    try {
+      const record = JSON.parse(raw) as IdentityRecord
+      if (updates.avatar !== undefined) {
+        if (updates.avatar === null) {
+          delete record.avatar
+        } else {
+          record.avatar = updates.avatar
+        }
+      }
+      if (updates.displayName !== undefined) {
+        if (updates.displayName === null) {
+          delete record.displayName
+        } else {
+          record.displayName = updates.displayName
+        }
+      }
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
+    } catch (err) {
+      import("./logger").then(({ logger }) => {
+        logger.error("identity", "saveProfileUpdate failed to parse stored identity", err)
+      })
+    }
+  }
+}
+
+export function clearStoredIdentity(): void {
+  if (typeof localStorage !== "undefined") {
+    localStorage.removeItem(STORAGE_KEY)
+  }
+}
+
+export function formatUsername(username: string): string {
+  return `@${username.toLowerCase().replace(/^@+/, "")}`
+}
+
+// ── Social Recovery via Shamir's Secret Sharing ──────────────────────────────
+
+export interface TrustedContact {
+  peerId: string
+  alias: string
+  shareIndex: number  // 1-255, identifies which share this contact holds
+}
+
+export interface RecoveryBundle {
+  peerId: string
+  username: string
+  shares: string[]  // base64-encoded shares to distribute
+  threshold: number  // k: minimum shares needed
+  total: number      // n: total shares created
+}
+
+/**
+ * Split the secretKey into n shares, k of which are needed to reconstruct
+ * 
+ * @param secretKey - The user's secret key (with dashes)
+ * @param k - Threshold: minimum shares needed for recovery (e.g., 2)
+ * @param n - Total shares to generate (e.g., 3-5 for friends)
+ * @returns Recovery bundle with shares to distribute
+ */
+export function createRecoveryShares(
+  secretKey: string,
+  k: number,
+  n: number
+): RecoveryBundle {
+  // Convert secret key to bytes
+  const secretBytes = new TextEncoder().encode(secretKey.replace(/-/g, ""))
+  
+  // Split into shares
+  const shares = split(secretBytes, k, n)
+  
+  // Convert shares to base64 for transmission
+  const shareStrings = shares.map(s => shareToBase64(s))
+  
+  return {
+    peerId: "",  // Will be filled by caller
+    username: "",  // Will be filled by caller
+    shares: shareStrings,
+    threshold: k,
+    total: n,
+  }
+}
+
+/**
+ * Reconstruct the secret key from k or more shares
+ * 
+ * @param shareStrings - Array of base64-encoded shares
+ * @returns The reconstructed secret key (formatted with dashes)
+ */
+export function reconstructSecretKey(shareStrings: string[]): string {
+  if (shareStrings.length < 2) {
+    throw new Error("At least 2 shares are required for recovery")
+  }
+  
+  // Parse shares from base64
+  const shares: Share[] = shareStrings.map(s => shareFromBase64(s))
+  
+  // Combine shares to get secret bytes
+  const secretBytes = combine(shares)
+  
+  // Convert bytes back to string
+  const secretKey = new TextDecoder().decode(secretBytes)
+  
+  // Format as XXXX-XXXX-XXXX-XXXX-XXXX-XXXX
+  return secretKey.match(/.{1,4}/g)!.join("-")
+}
+
+/**
+ * Store recovery data in IndexedDB for later use
+ */
+export async function saveRecoveryData(bundle: RecoveryBundle): Promise<void> {
+  return saveRecoveryDataToIndexedDB(bundle)
+}
+
+/**
+ * Load recovery data from IndexedDB
+ */
+export async function loadRecoveryData(peerId: string): Promise<RecoveryBundle | null> {
+  return loadRecoveryDataFromIndexedDB(peerId)
+}
+
+/**
+ * Clear recovery data (after successful recovery or user request)
+ */
+export async function clearRecoveryData(peerId: string): Promise<void> {
+  return clearRecoveryDataFromIndexedDB(peerId)
+}
+
+// IndexedDB helpers for recovery data
+function getRecoveryDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open("jimmix-recovery", 2)
+    
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => resolve(request.result)
+    
+    request.onupgradeneeded = (event) => {
+      const db = (event.target as IDBOpenDBRequest).result
+      if (!db.objectStoreNames.contains("recovery")) {
+        db.createObjectStore("recovery", { keyPath: "peerId" })
+      }
+      if (!db.objectStoreNames.contains("shares")) {
+        const shareStore = db.createObjectStore("shares", { keyPath: ["ownerPeerId", "shareIndex"] })
+        shareStore.createIndex("ownerPeerId", "ownerPeerId", { unique: false })
+      }
+    }
+  })
+}
+
+/**
+ * Store a single share for a contact (on contact's device)
+ */
+export async function storeShareForContact(
+  ownerPeerId: string,
+  shareIndex: number,
+  shareBase64: string
+): Promise<void> {
+  const db = await getRecoveryDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("shares", "readwrite")
+    const store = tx.objectStore("shares")
+    store.put({
+      ownerPeerId,
+      shareIndex,
+      shareBase64,
+      storedAt: Date.now(),
+    })
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
+}
+
+/**
+ * Get all stored shares for a specific owner
+ */
+export async function getStoredSharesForOwner(ownerPeerId: string): Promise<Array<{
+  ownerPeerId: string
+  shareIndex: number
+  shareBase64: string
+  storedAt: number
+}>> {
+  const db = await getRecoveryDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("shares", "readonly")
+    const store = tx.objectStore("shares")
+    const index = store.index("ownerPeerId")
+    const request = index.getAll(ownerPeerId)
+    request.onsuccess = () => resolve(request.result as Array<{
+      ownerPeerId: string
+      shareIndex: number
+      shareBase64: string
+      storedAt: number
+    }>)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+/**
+ * Get all stored shares (for any owner)
+ */
+export async function getAllStoredShares(): Promise<Array<{
+  ownerPeerId: string
+  shareIndex: number
+  shareBase64: string
+  storedAt: number
+}>> {
+  const db = await getRecoveryDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("shares", "readonly")
+    const store = tx.objectStore("shares")
+    const request = store.getAll()
+    request.onsuccess = () => resolve(request.result as Array<{
+      ownerPeerId: string
+      shareIndex: number
+      shareBase64: string
+      storedAt: number
+    }>)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+/**
+ * Delete a stored share
+ */
+export async function deleteStoredShare(ownerPeerId: string, shareIndex: number): Promise<void> {
+  const db = await getRecoveryDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("shares", "readwrite")
+    const store = tx.objectStore("shares")
+    store.delete([ownerPeerId, shareIndex])
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
+}
+
+/**
+ * Clear all stored shares for an owner
+ */
+export async function clearAllSharesForOwner(ownerPeerId: string): Promise<void> {
+  const shares = await getStoredSharesForOwner(ownerPeerId)
+  const db = await getRecoveryDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("shares", "readwrite")
+    const store = tx.objectStore("shares")
+    for (const share of shares) {
+      store.delete([ownerPeerId, share.shareIndex])
+    }
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
+}
+
+/**
+ * Save recovery data to IndexedDB
+ */
+export async function saveRecoveryDataToIndexedDB(bundle: RecoveryBundle): Promise<void> {
+  const db = await getRecoveryDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("recovery", "readwrite")
+    const store = tx.objectStore("recovery")
+    store.put(bundle)
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
+}
+
+/**
+ * Load recovery data from IndexedDB
+ */
+export async function loadRecoveryDataFromIndexedDB(peerId: string): Promise<RecoveryBundle | null> {
+  const db = await getRecoveryDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("recovery", "readonly")
+    const store = tx.objectStore("recovery")
+    const request = store.get(peerId)
+    request.onsuccess = () => resolve(request.result as RecoveryBundle | null)
+    request.onerror = () => reject(request.error)
+  })
+}
+
+/**
+ * Clear recovery data from IndexedDB
+ */
+export async function clearRecoveryDataFromIndexedDB(peerId: string): Promise<void> {
+  const db = await getRecoveryDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("recovery", "readwrite")
+    const store = tx.objectStore("recovery")
+    store.delete(peerId)
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error)
+  })
+}

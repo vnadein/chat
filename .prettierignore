@@ -1,0 +1,10 @@
+node_modules
+.next
+out
+dist
+data
+*.db
+*.log
+.env
+.env.local
+coverage
