@@ -197,7 +197,16 @@ export class PeerManager {
   async loadGroupKeys(): Promise<void> {
     try {
       const groups = await getGroups()
-      const selfPubKey = await importPublicKey(this.keyPair!.publicKeyRaw)
+      if (groups.length === 0) return  // No groups, nothing to load
+
+      let selfPubKey: CryptoKey | null = null
+      try {
+        selfPubKey = await importPublicKey(this.keyPair!.publicKeyRaw)
+      } catch (err) {
+        // publicKeyRaw may be corrupted or from an older incompatible key format
+        logger.warn("peer", `Could not import self public key (pubKeyRaw length: ${this.keyPair!.publicKeyRaw.length}), group decryption skipped: ${err instanceof Error ? err.message : String(err)}`)
+        return
+      }
       for (const group of groups) {
         if (group.encryptedGroupKey && group.creator !== this.myId) {
           const pairwiseKey = this.sharedKeys.get(group.creator)
