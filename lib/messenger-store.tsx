@@ -812,6 +812,12 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
       if (!pendingUsername || !keyPair || !signingKeyPair) return;
       const stored = loadStoredIdentity();
       if (!stored || stored.username !== pendingUsername) return;
+      // IMPORTANT: Initialize secure storage BEFORE starting session
+      // This ensures secureSet("secretKey", ...) succeeds even if startSession fails
+      const secretKey = await secureGet("secretKey");
+      if (secretKey) {
+        await secureInit(secretKey);
+      }
       await startSession(stored, keyPair, signingKeyPair);
       setPendingUsername(null);
       delete (peerManager as unknown as { _pendingKeyPair?: KeyPair; _pendingSigningKeyPair?: SigningKeyPair })._pendingKeyPair;

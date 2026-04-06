@@ -310,8 +310,31 @@ interface RegisterState {
   secretKey: string;
 }
 
-// We use a module-level ref so the generated key persists across the two-step flow
-let _pendingRegister: RegisterState | null = null;
+// Persist pending registration in sessionStorage so it survives HMR/page reload
+const PENDING_KEY = "jimmix:pending-registration";
+
+interface RegisterState {
+  username: string;
+  secretKey: string;
+}
+
+function getPendingRegister(): RegisterState | null {
+  try {
+    const raw = sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw);
+  } catch {
+    return null;
+  }
+}
+
+function setPendingRegister(state: RegisterState | null): void {
+  if (state) {
+    sessionStorage.setItem(PENDING_KEY, JSON.stringify(state));
+  } else {
+    sessionStorage.removeItem(PENDING_KEY);
+  }
+}
 
 function RegisterView({ setView }: { setView: (v: View) => void }) {
   const { register } = useMessenger();
@@ -330,7 +353,7 @@ function RegisterView({ setView }: { setView: (v: View) => void }) {
     try {
       // register() internally generates the key, starts the session, AND returns the key
       const secretKey = await register(clean);
-      _pendingRegister = { username: clean, secretKey };
+      setPendingRegister({ username: clean, secretKey });
       setView("register-key");
     } catch (e) {
       setError((e as Error).message);
@@ -386,7 +409,7 @@ function RegisterKeyView({ setView }: { setView: (v: View) => void }) {
   const [copied, setCopied] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
 
-  const pending = _pendingRegister;
+  const pending = getPendingRegister();
   if (!pending) {
     return null;
   }
@@ -405,7 +428,7 @@ function RegisterKeyView({ setView }: { setView: (v: View) => void }) {
   };
 
   const handleSkipPin = async () => {
-    _pendingRegister = null;
+    setPendingRegister(null);
     await finalizeRegistration();
   };
 
@@ -488,7 +511,7 @@ function RegisterPinView({ setView }: { setView: (v: View) => void }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  const pending = _pendingRegister;
+  const pending = getPendingRegister();
   if (!pending) return null;
 
   const { secretKey } = pending;
@@ -507,7 +530,7 @@ function RegisterPinView({ setView }: { setView: (v: View) => void }) {
     try {
       const { wrappedKey, salt, hint } = await wrapSecretKey(secretKey, pin);
       storePinAuth(wrappedKey, salt, hint);
-      _pendingRegister = null;
+      setPendingRegister(null);
       await finalizeRegistration();
     } catch (e) {
       setError((e as Error).message);
@@ -516,7 +539,7 @@ function RegisterPinView({ setView }: { setView: (v: View) => void }) {
   };
 
   const handleSkip = async () => {
-    _pendingRegister = null;
+    setPendingRegister(null);
     await finalizeRegistration();
   };
 

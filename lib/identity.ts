@@ -197,30 +197,33 @@ export async function loginIdentity(
   let privateKey: CryptoKey
   let signingPrivateKey: CryptoKey
 
+  // Step 1: Unwrap ECDH private key — this validates the secretKey
   try {
     privateKey = await unwrapPrivateKey(record.wrappedPrivateKey, secretKey, salt)
   } catch {
     throw new Error("Wrong secret key. Please try again.")
   }
 
+  // Step 2: Unwrap or migrate ECDSA signing key
+  // If wrappedSigningKey exists but fails to unwrap, it may be corrupted from a
+  // previous failed login attempt — regenerate rather than report wrong secret key
+  // (The secretKey was already validated by successful ECDH unwrap above)
   try {
-    // Handle migration: if wrappedSigningKey doesn't exist, generate new signing key
     if (record.wrappedSigningKey) {
       signingPrivateKey = await unwrapPrivateKey(record.wrappedSigningKey, secretKey, salt)
     } else {
-      // Migration: old record without signing key — generate new one
-      const newSigning = await generateSigningKeyPair()
-      signingPrivateKey = newSigning.privateKey
-      // Update record with new signing key (NOT wrapped since we can't re-wrap without original)
-      record.signingPublicKeyRaw = newSigning.publicKeyRaw
-      // We need to wrap and store it
-      record.wrappedSigningKey = await wrapPrivateKey(signingPrivateKey, secretKey, salt)
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
-      }
+      throw new Error("No wrapped signing key — migration needed")
     }
   } catch {
-    throw new Error("Wrong secret key. Please try again.")
+    // Migration: regenerate signing key and re-wrap it
+    const newSigning = await generateSigningKeyPair()
+    signingPrivateKey = newSigning.privateKey
+    record.signingPublicKeyRaw = newSigning.publicKeyRaw
+    record.wrappedSigningKey = await wrapPrivateKey(signingPrivateKey, secretKey, salt)
+    // Save migrated record
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
+    }
   }
 
   // Re-import public keys
