@@ -16,10 +16,14 @@ import { MessageContextMenu, type MessageActions } from "./message-context-menu"
 import { parseMarkdown, formatMessageTime } from "@/lib/utils-text";
 import { sanitizeHtml } from "@/lib/sanitize";
 import { TypingIndicator } from "./typing-indicator";
+import { MarkdownToolbar } from "./markdown-toolbar";
 import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger,
   DropdownMenuSeparator,
 } from "@/components/ui/dropdown-menu";
+import { getChatBg, getPatternClass, type ChatBgConfig } from "@/lib/chat-bg";
+import { ChatBgSettingsModal } from "./chat-bg-settings";
+import { Grid } from "lucide-react";
 
 interface GroupChatWindowProps {
   groupId: string;
@@ -65,8 +69,19 @@ export function GroupChatWindow({ groupId, onBack }: GroupChatWindowProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [searchResults, setSearchResults] = useState<GroupMessage[]>([]);
 
+  // Chat background state
+  const [chatBg, setChatBg] = useState<ChatBgConfig | null>(null);
+  const [showBgSettings, setShowBgSettings] = useState(false);
+
   const group = groups.find((g) => g.id === groupId);
   const messages = groupMessages[groupId] ?? [];
+
+  // Load chat background
+  useEffect(() => {
+    if (groupId) {
+      getChatBg(groupId).then(setChatBg);
+    }
+  }, [groupId]);
 
   useEffect(() => {
     const timer = setTimeout(() => bottomRef.current?.scrollIntoView({ behavior: "smooth" }), 50);
@@ -194,7 +209,19 @@ export function GroupChatWindow({ groupId, onBack }: GroupChatWindowProps) {
   if (!group) return <div className="flex-1 flex items-center justify-center text-muted-foreground">Group not found</div>;
 
   return (
-    <div className="flex-1 flex flex-col h-full min-w-0 bg-[var(--chat-bg)] animate-page-fade">
+    <div className="flex-1 flex flex-col h-full min-w-0 animate-page-fade relative overflow-hidden">
+      {/* Chat background layer */}
+      <div
+        className={cn(
+          "absolute inset-0 bg-[var(--chat-bg)] transition-all duration-300",
+          chatBg?.customImage && "bg-cover bg-center",
+          chatBg?.pattern && chatBg.pattern !== "none" && getPatternClass(chatBg.pattern)
+        )}
+        style={chatBg?.customImage ? { backgroundImage: `url(${chatBg.customImage})` } : undefined}
+        aria-hidden="true"
+      />
+      {/* Content layer */}
+      <div className="relative z-10 flex flex-col h-full min-w-0">
       {/* Header */}
       <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-border bg-[var(--chat-bg)] shrink-0">
         <div className="flex items-center gap-3 flex-1 min-w-0">
@@ -227,6 +254,14 @@ export function GroupChatWindow({ groupId, onBack }: GroupChatWindowProps) {
           <button onClick={() => setShowSearch(!showSearch)} className="min-h-[44px] min-w-[44px] p-1.5 rounded-lg hover:bg-muted transition text-muted-foreground flex items-center justify-center">
             <Search className="w-4 h-4" />
           </button>
+          <button
+            onClick={() => setShowBgSettings(true)}
+            className="min-h-[44px] min-w-[44px] p-1.5 rounded-lg hover:bg-muted transition text-muted-foreground flex items-center justify-center"
+            title="Chat background"
+            aria-label="Change chat background"
+          >
+            <Grid className="w-4 h-4" />
+          </button>
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <button className="min-h-[44px] min-w-[44px] p-1.5 rounded-lg hover:bg-muted transition text-muted-foreground hover:text-foreground flex items-center justify-center">
@@ -234,6 +269,9 @@ export function GroupChatWindow({ groupId, onBack }: GroupChatWindowProps) {
               </button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-56">
+              <DropdownMenuItem onClick={() => setShowBgSettings(true)}>
+                <Grid className="w-4 h-4" /><span>Chat Background</span>
+              </DropdownMenuItem>
               <DropdownMenuItem onClick={() => setShowSettings(true)}>
                 <Settings className="w-4 h-4" /><span>Group Settings</span>
               </DropdownMenuItem>
@@ -357,11 +395,12 @@ export function GroupChatWindow({ groupId, onBack }: GroupChatWindowProps) {
           <button type="button" onClick={() => setShowAttach(!showAttach)} className="min-h-[44px] min-w-[44px] p-2.5 rounded-xl bg-muted text-muted-foreground hover:bg-muted/80 transition shrink-0 flex items-center justify-center">
             <Paperclip className="w-5 h-5" />
           </button>
-          <div className="flex-1 bg-muted rounded-2xl px-3 py-2 flex items-end gap-2">
+          <div className="flex-1 bg-muted rounded-2xl flex flex-col">
+            <MarkdownToolbar textareaRef={textareaRef} />
             <textarea
               ref={textareaRef} value={text} onChange={handleTextChange} onKeyDown={handleKeyDown}
               placeholder="Type a message..." disabled={sending || isRecordingUi} rows={1}
-              className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground resize-none focus:outline-none leading-relaxed max-h-28 disabled:opacity-50 whitespace-pre-wrap"
+              className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground resize-none focus:outline-none leading-relaxed max-h-28 disabled:opacity-50 whitespace-pre-wrap px-3 py-2 rounded-b-2xl"
               style={{ overflow: "hidden" }}
             />
           </div>
@@ -393,6 +432,17 @@ export function GroupChatWindow({ groupId, onBack }: GroupChatWindowProps) {
       {/* Group Settings Modal */}
       {showSettings && <GroupSettingsModal groupId={groupId} isOpen={showSettings} onClose={() => setShowSettings(false)} />}
 
+      {/* Chat Background Settings Modal */}
+      {group && (
+        <ChatBgSettingsModal
+          chatId={groupId}
+          chatName={group.name}
+          isOpen={showBgSettings}
+          onClose={() => setShowBgSettings(false)}
+          onBgChange={() => getChatBg(groupId).then(setChatBg)}
+        />
+      )}
+
       {/* Context Menu */}
       {contextMenu.position && contextMenu.message && (
         <MessageContextMenu
@@ -402,6 +452,7 @@ export function GroupChatWindow({ groupId, onBack }: GroupChatWindowProps) {
           onClose={() => setContextMenu({ messageId: null, position: null, message: null })}
         />
       )}
+    </div>
     </div>
   );
 }
@@ -498,9 +549,13 @@ function GroupMessageBubble({ message, myAlias, onContextMenu, actions, isSearch
             </svg>
           )}
           <div className={cn("rounded-2xl px-3 py-2 text-sm break-words relative", isMe ? "bg-primary text-primary-foreground rounded-br-none" : "bg-chat-bubble-in text-chat-bubble-in-fg rounded-bl-none", isSearchResult && "ring-2 ring-amber-400")}>
-            {message.isEdited && <span className="text-xs opacity-60 absolute top-1 right-2">(edited)</span>}
             <div className="whitespace-pre-wrap break-words" dangerouslySetInnerHTML={{ __html: sanitizeHtml(parseMarkdown(message.content)) }} />
-            <span className={cn("text-xxs mt-1 block", isMe ? "text-primary-foreground/60" : "text-timestamp")}>{time}</span>
+            <span className={cn("text-xxs mt-1 block flex items-center gap-1", isMe ? "text-primary-foreground/60" : "text-timestamp")}>
+              {time}
+              {message.isEdited && (
+                <span className="italic opacity-70">(ред.)</span>
+              )}
+            </span>
           </div>
         </div>
       </div>

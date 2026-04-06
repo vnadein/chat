@@ -19,10 +19,31 @@ import {
   getPinHint,
   clearPinAuth,
 } from "@/lib/pin-auth";
+import { OnboardingProgressStepper, type OnboardingStepKey } from "./onboarding-progress-stepper";
 
 // ── View states ───────────────────────────────────────────────────────────────
 
 type View = "landing" | "resume" | "register" | "register-key" | "register-pin" | "login" | "import" | "recovery";
+
+// Map view to onboarding step key for progress tracking
+function getViewStep(view: View): OnboardingStepKey {
+  switch (view) {
+    case "landing":
+    case "resume":
+    case "login":
+    case "import":
+    case "recovery":
+      return "landing";
+    case "register":
+      return "username";
+    case "register-key":
+      return "save-key";
+    case "register-pin":
+      return "pin";
+    default:
+      return "landing";
+  }
+}
 
 // ── Main onboarding component ─────────────────────────────────────────────────
 
@@ -31,6 +52,25 @@ export function Onboarding() {
   const [storedUsername, setStoredUsername] = useState<string | null>(null);
   const { initialized, pendingUsername } = useMessenger();
   const hasInitializedRef = useRef(false);
+
+  // Animation state for step transitions
+  const [animationState, setAnimationState] = useState<"idle" | "entering" | "exiting">("entering");
+  const [displayView, setDisplayView] = useState<View>("landing");
+  const ANIMATION_DURATION = 350; // ms — matches onboarding-step-in
+
+  const transitionToView = (newView: View) => {
+    if (newView === view) return;
+    setAnimationState("exiting");
+    setTimeout(() => {
+      setDisplayView(newView);
+      setView(newView);
+      setAnimationState("entering");
+      setTimeout(() => setAnimationState("idle"), ANIMATION_DURATION);
+    }, 250); // matches onboarding-step-out duration
+  };
+
+  // Map view to step key for the progress stepper
+  const currentStep = getViewStep(view);
 
   // Track if we've ever been initialized
   useEffect(() => {
@@ -47,6 +87,7 @@ export function Onboarding() {
     const record = loadStoredIdentity();
     if (record) {
       setStoredUsername(record.username);
+      setDisplayView("resume");
       setView("resume");
     }
   }, [initialized, pendingUsername]);
@@ -70,15 +111,28 @@ export function Onboarding() {
           <p className="text-muted-foreground text-sm mt-1 font-mono">End-to-end encrypted · P2P</p>
         </div>
 
-        {/* View router */}
-        {view === "landing"      && <LandingView setView={setView} onRecover={() => setView("recovery")} />}
-        {view === "resume"       && <ResumeView storedUsername={storedUsername!} setView={setView} />}
-        {view === "register"     && <RegisterView setView={setView} />}
-        {view === "register-key" && <RegisterKeyView setView={setView} />}
-        {view === "register-pin" && <RegisterPinView setView={setView} />}
-        {view === "login"        && <LoginView setView={setView} onRecover={() => setView("recovery")} />}
-        {view === "import"       && <ImportView setView={setView} />}
-        {view === "recovery"     && <RecoveryView setView={setView} onRecovered={handleRecovered} />}
+        {/* Progress stepper — only shown during registration flow */}
+        {currentStep !== "landing" && (
+          <OnboardingProgressStepper currentStep={currentStep} />
+        )}
+
+        {/* View router with animation */}
+        <div
+          key={displayView}
+          className={cn(
+            animationState === "entering" && "animate-onboarding-step-in",
+            animationState === "exiting" && "animate-onboarding-step-out",
+          )}
+        >
+          {displayView === "landing"      && <LandingView setView={transitionToView} onRecover={() => transitionToView("recovery")} />}
+          {displayView === "resume"       && <ResumeView storedUsername={storedUsername!} setView={transitionToView} />}
+          {displayView === "register"     && <RegisterView setView={transitionToView} />}
+          {displayView === "register-key" && <RegisterKeyView setView={transitionToView} />}
+          {displayView === "register-pin" && <RegisterPinView setView={transitionToView} />}
+          {displayView === "login"        && <LoginView setView={transitionToView} onRecover={() => transitionToView("recovery")} />}
+          {displayView === "import"       && <ImportView setView={transitionToView} />}
+          {displayView === "recovery"     && <RecoveryView setView={transitionToView} onRecovered={handleRecovered} />}
+        </div>
       </div>
     </div>
   );

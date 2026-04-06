@@ -12,7 +12,7 @@ const ALLOWED_TAGS = new Set([
 
 // Attributes that are allowed
 const ALLOWED_ATTRS = new Set([
-  "href", "title", "class", "alt", "src",
+  "href", "title", "class", "alt", "src", "target", "rel",
 ])
 
 // Dangerous protocols that should be stripped from href/src

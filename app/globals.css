@@ -317,6 +317,7 @@
   }
 }
 
+@layer base {
   ::-webkit-scrollbar {
     width: 4px;
   }
@@ -363,6 +364,58 @@
   .py-safe {
     padding-top: var(--safe-area-inset-top);
     padding-bottom: var(--safe-area-inset-bottom);
+  }
+
+  /* ── Message send animation ── */
+  @keyframes message-send {
+    0% { opacity: 0; transform: translateY(20px) scale(0.95); }
+    60% { transform: translateY(-4px) scale(1.02); }
+    100% { opacity: 1; transform: translateY(0) scale(1); }
+  }
+
+  .animate-message-send {
+    animation: message-send 350ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  /* ── Status icon transition ── */
+  @keyframes status-transition {
+    0% { opacity: 0.5; transform: scale(0.6); }
+    50% { transform: scale(1.3); }
+    100% { opacity: 1; transform: scale(1); }
+  }
+
+  .animate-status-transition {
+    animation: status-transition 400ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+  }
+
+  /* ── Onboarding step transition ── */
+  @keyframes onboarding-step-in {
+    0% { opacity: 0; transform: translateX(30px) scale(0.96); }
+    100% { opacity: 1; transform: translateX(0) scale(1); }
+  }
+
+  @keyframes onboarding-step-out {
+    0% { opacity: 1; transform: translateX(0) scale(1); }
+    100% { opacity: 0; transform: translateX(-30px) scale(0.96); }
+  }
+
+  .animate-onboarding-step-in {
+    animation: onboarding-step-in 350ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+
+  .animate-onboarding-step-out {
+    animation: onboarding-step-out 250ms cubic-bezier(0.4, 0, 0.2, 1) both;
+  }
+
+  /* ── Progress bar fill ── */
+  @keyframes progress-fill {
+    0% { transform: scaleX(0); }
+    100% { transform: scaleX(1); }
+  }
+
+  .animate-progress-fill {
+    animation: progress-fill 400ms cubic-bezier(0.4, 0, 0.2, 1) both;
+    transform-origin: left center;
   }
 
   /* ── Message bubble slide-in ── */
@@ -417,6 +470,22 @@
 
   .animate-connection-pulse {
     animation: connection-pulse 1.5s ease-in-out infinite;
+  }
+
+  /* ── Online status pulse ── */
+  @keyframes online-pulse {
+    0%, 100% {
+      opacity: 1;
+      transform: scale(1);
+    }
+    50% {
+      opacity: 0.6;
+      transform: scale(1.2);
+    }
+  }
+
+  .animate-online-pulse {
+    animation: online-pulse 2s ease-in-out infinite;
   }
 
   /* ── Page transition ── */
@@ -481,6 +550,183 @@
 }
 
 /* ─────────────────────────────────────────────────────────────
+   QR CODE SCANNER — scanning line animation
+   ───────────────────────────────────────────────────────────── */
+@keyframes scan-line {
+  0%, 100% { top: 10%; }
+  50% { top: 85%; }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   REACTION ANIMATIONS
+   ───────────────────────────────────────────────────────────── */
+
+/* Pop-in animation for reaction badges appearing in ReactionsBar */
+@keyframes reaction-pop {
+  0% { transform: scale(0); opacity: 0; }
+  50% { transform: scale(1.3); }
+  100% { transform: scale(1); opacity: 1; }
+}
+
+.animate-reaction-pop {
+  animation: reaction-pop 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* Bounce animation for emoji button click in QuickReactions */
+@keyframes emoji-bounce {
+  0% { transform: scale(1) translateY(0); }
+  20% { transform: scale(1.4) translateY(-16px); }
+  50% { transform: scale(0.85) translateY(0); }
+  70% { transform: scale(1.15) translateY(-6px); }
+  100% { transform: scale(1) translateY(0); }
+}
+
+.animate-emoji-bounce {
+  animation: emoji-bounce 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+/* Scale-up animation for newly added reaction in QuickReactions fly-up */
+@keyframes emoji-fly-up {
+  0% { transform: scale(0.5) translateY(0); opacity: 0.8; }
+  40% { transform: scale(1.2) translateY(-24px); opacity: 1; }
+  100% { transform: scale(0) translateY(-48px); opacity: 0; }
+}
+
+.animate-emoji-fly-up {
+  animation: emoji-fly-up 600ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   ONBOARDING TOUR ANIMATIONS
+   ───────────────────────────────────────────────────────────── */
+
+@keyframes tour-tooltip-in {
+  0% {
+    opacity: 0;
+    transform: translateY(12px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.animate-tour-tooltip-in {
+  animation: tour-tooltip-in 300ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes tour-highlight-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0.4);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(34, 197, 94, 0);
+  }
+}
+
+.animate-tour-highlight-pulse {
+  animation: tour-highlight-pulse 2s ease-in-out infinite;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   CHAT BACKGROUND PATTERNS
+   CSS-only patterns for chat backgrounds
+   ───────────────────────────────────────────────────────────── */
+
+.chat-bg-dots {
+  background-image: radial-gradient(circle, var(--muted-foreground) 0.8px, transparent 0.8px);
+  background-size: 20px 20px;
+  background-position: 0 0;
+  opacity: 0.08;
+}
+
+.chat-bg-lines {
+  background-image: repeating-linear-gradient(
+    -45deg,
+    transparent,
+    transparent 10px,
+    var(--muted-foreground) 10px,
+    var(--muted-foreground) 10.5px
+  );
+  opacity: 0.04;
+}
+
+.chat-bg-geometric {
+  background-image:
+    linear-gradient(30deg, var(--muted-foreground) 1px, transparent 1px),
+    linear-gradient(-30deg, var(--muted-foreground) 1px, transparent 1px);
+  background-size: 30px 52px;
+  background-position: 0 0, 15px 26px;
+  opacity: 0.05;
+}
+
+.chat-bg-crosses {
+  background-image:
+    linear-gradient(var(--muted-foreground) 1px, transparent 1px),
+    linear-gradient(90deg, var(--muted-foreground) 1px, transparent 1px);
+  background-size: 24px 24px;
+  background-position: center;
+  opacity: 0.04;
+}
+
+.chat-bg-diagonal {
+  background-image: repeating-linear-gradient(
+    45deg,
+    transparent,
+    transparent 15px,
+    var(--muted-foreground) 15px,
+    var(--muted-foreground) 15.5px,
+    transparent 15.5px,
+    transparent 30px
+  );
+  opacity: 0.04;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   HEART EXPLOSION ANIMATION (iMessage-style double-tap like)
+   ───────────────────────────────────────────────────────────── */
+@keyframes heart-explosion {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(0.3) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--tx, 60px), var(--ty, -80px)) scale(1.2) rotate(var(--rot, 30deg));
+  }
+}
+
+@keyframes heart-pop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.3);
+  }
+  30% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.3);
+  }
+  60% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -50%) scale(0.8);
+  }
+}
+
+.animate-heart-explosion {
+  animation: heart-explosion 1s ease-out forwards;
+}
+
+.animate-heart-pop {
+  animation: heart-pop 1.2s ease-out forwards;
+}
+
+/* ─────────────────────────────────────────────────────────────
    ACCESSIBILITY: prefers-reduced-motion
    Отключает все анимации для пользователей с вестибулярными
    нарушениями (WCAG 2.1 AA — 2.3.3 Animation from Interactions)
@@ -496,7 +742,11 @@
   }
 
   .animate-slide-in,
-  .animate-page-fade {
+  .animate-page-fade,
+  .animate-message-send,
+  .animate-status-transition,
+  .animate-onboarding-step-in,
+  .animate-onboarding-step-out {
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
@@ -510,8 +760,73 @@
   }
 
   .animate-connection-pulse,
-  .animate-shimmer {
+  .animate-online-pulse,
+  .animate-shimmer,
+  .animate-heart-explosion,
+  .animate-heart-pop,
+  .animate-reaction-pop,
+  .animate-emoji-bounce,
+  .animate-emoji-fly-up {
     animation: none !important;
     opacity: 1 !important;
   }
+
+  .chat-bg-dots,
+  .chat-bg-lines,
+  .chat-bg-geometric,
+  .chat-bg-crosses,
+  .chat-bg-diagonal {
+    opacity: 0 !important;
+  }
+}
+
+/* ─────────────────────────────────────────────────────────────
+   MESSAGE LINKS
+   Стили для URL ссылок внутри сообщений
+   ───────────────────────────────────────────────────────────── */
+.md-link {
+  color: var(--primary);
+  text-decoration: underline;
+  text-decoration-style: dotted;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+  transition: opacity 150ms ease;
+  word-break: break-all;
+}
+
+.md-link:hover {
+  opacity: 0.8;
+}
+
+/* Dark mode adjustments */
+.dark .md-link {
+  color: oklch(0.72 0.18 162);
+}
+
+/* Outgoing messages: white links */
+.chat-bubble-out .md-link {
+  color: var(--chat-bubble-out-fg);
+  text-decoration-color: var(--chat-bubble-out-fg);
+}
+
+.chat-bubble-out .md-link:hover {
+  opacity: 0.85;
+}
+
+/* ─────────────────────────────────────────────────────────────
+   MESSAGE HIGHLIGHT (for #msg-id hash linking)
+   Подсветка сообщения при переходе по ссылке
+   ───────────────────────────────────────────────────────────── */
+@keyframes message-highlight-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 0 rgba(34, 197, 94, 0);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(34, 197, 94, 0.3);
+  }
+}
+
+.message-highlighted {
+  animation: message-highlight-pulse 1s ease-in-out 3;
+  border-radius: var(--radius-md);
 }

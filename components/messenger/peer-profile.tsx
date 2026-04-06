@@ -16,11 +16,15 @@ import {
   Users,
   Clock,
   CheckCircle2,
+  QrCode,
 } from "lucide-react";
 import { useMessenger } from "@/lib/messenger-store";
 import { cn } from "@/lib/utils";
 import { getMessages } from "@/lib/history";
 import { Avatar } from "./sidebar";
+import { formatFileSize, formatLastSeen, truncateText } from "@/lib/utils-text";
+import { FileIconInline } from "./file-icon";
+import { QRCodeModal } from "./qr-code";
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -96,6 +100,7 @@ function usePeerProfileData(peerId: string) {
   const displayName = profile?.displayName || peerInfo?.alias || peerId;
   const username = peerInfo?.alias || "";
   const avatar = profile?.avatar;
+  const bio = profile?.bio || "";
 
   // Shared media & files from IndexedDB
   const [sharedMedia, setSharedMedia] = useState<SharedMediaItem[]>([]);
@@ -164,6 +169,7 @@ function usePeerProfileData(peerId: string) {
     displayName,
     username,
     avatar,
+    bio,
     isConnected,
     connState,
     sharedMedia,
@@ -171,31 +177,6 @@ function usePeerProfileData(peerId: string) {
     commonGroups,
     loading,
   };
-}
-
-// ── Utility helpers ───────────────────────────────────────────────────────────
-
-function formatLastSeen(ts: number): string {
-  const now = Date.now();
-  const diff = now - ts;
-  const mins = Math.floor(diff / 60000);
-  if (mins < 1) return "только что";
-  if (mins < 60) return `${mins} мин. назад`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours} ч. назад`;
-  const days = Math.floor(hours / 24);
-  if (days === 1) return "вчера";
-  if (days < 7) return `${days} дн. назад`;
-  return new Date(ts).toLocaleDateString("ru-RU", {
-    day: "numeric",
-    month: "short",
-  });
-}
-
-function formatFileSize(bytes: number): string {
-  if (bytes < 1024) return `${bytes} Б`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} КБ`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} МБ`;
 }
 
 // ── PeerProfilePanel Component ────────────────────────────────────────────────
@@ -210,6 +191,7 @@ export function PeerProfilePanel({
     displayName,
     username,
     avatar,
+    bio,
     isConnected,
     connState,
     peerInfo,
@@ -219,10 +201,12 @@ export function PeerProfilePanel({
     loading,
   } = usePeerProfileData(peerId);
 
+  const { muteChat, unmuteChat, isMuted: checkMuted } = useMessenger();
+
   const panelRef = useRef<HTMLDivElement>(null);
-  const [isMuted, setIsMuted] = useState(false);
   const [isBlocked, setIsBlocked] = useState(false);
   const [isVerified, setIsVerified] = useState(false);
+  const [showQR, setShowQR] = useState(false);
 
   // Keyboard: Escape to close
   useEffect(() => {
@@ -297,10 +281,22 @@ export function PeerProfilePanel({
     onSendMessage?.();
   }, [onClose, onSendMessage]);
 
-  const handleToggleMute = useCallback(() => {
-    setIsMuted((prev) => !prev);
-    // TODO: integrate with muteChat from history.ts
-  }, []);
+  const handleToggleMute = useCallback(async () => {
+    const currentlyMuted = checkMuted(peerId);
+    if (currentlyMuted) {
+      await unmuteChat(peerId);
+      setLocalMuted(false);
+    } else {
+      await muteChat(peerId, false);
+      setLocalMuted(true);
+    }
+  }, [peerId, checkMuted, muteChat, unmuteChat]);
+
+  // Load initial mute state on mount
+  const [localMuted, setLocalMuted] = useState(false);
+  useEffect(() => {
+    setLocalMuted(checkMuted(peerId));
+  }, [peerId, checkMuted]);
 
   const handleToggleBlock = useCallback(() => {
     setIsBlocked((prev) => {
@@ -359,7 +355,7 @@ export function PeerProfilePanel({
             <LargeAvatar alias={username || peerId} avatar={avatar} />
             {isConnected && (
               <span
-                className="absolute bottom-1 right-1 w-4 h-4 rounded-full bg-online-dot border-2 border-background"
+                className="absolute bottom-1 right-1 w-4 h-4 rounded-full bg-online-dot border-2 border-background animate-online-pulse"
                 aria-label="В сети"
               />
             )}
@@ -407,10 +403,19 @@ export function PeerProfilePanel({
               </>
             )}
           </div>
+
+          {/* Bio */}
+          {bio && (
+            <div className="mt-4 w-full">
+              <p className="text-sm text-muted-foreground text-center leading-relaxed">
+                {truncateText(bio, 120)}
+              </p>
+            </div>
+          )}
         </div>
 
         {/* Quick Actions */}
-        <div className="grid grid-cols-4 gap-1 px-4 py-4 border-b border-border">
+        <div className="grid grid-cols-5 gap-1 px-4 py-4 border-b border-border">
           <QuickAction
             icon={<MessageCircle className="w-5 h-5" />}
             label="Чат"
@@ -425,14 +430,19 @@ export function PeerProfilePanel({
           />
           <QuickAction
             icon={
-              isMuted ? (
+              localMuted ? (
                 <BellOff className="w-5 h-5" />
               ) : (
                 <Bell className="w-5 h-5" />
               )
             }
-            label={isMuted ? "Вкл" : "Тихо"}
+            label={localMuted ? "Вкл" : "Тихо"}
             onClick={handleToggleMute}
+          />
+          <QuickAction
+            icon={<QrCode className="w-5 h-5" />}
+            label="QR"
+            onClick={() => setShowQR(true)}
           />
           <QuickAction
             icon={
@@ -490,9 +500,11 @@ export function PeerProfilePanel({
                   key={file.id}
                   className="flex items-center gap-3 rounded-lg px-2 py-2 hover:bg-muted transition cursor-pointer"
                 >
-                  <div className="w-9 h-9 rounded-lg bg-muted flex items-center justify-center shrink-0">
-                    <FileIcon className="w-4 h-4 text-muted-foreground" />
-                  </div>
+                  <FileIconInline
+                    fileName={file.fileName}
+                    mimeType={file.fileMimeType}
+                    variant="sm"
+                  />
                   <div className="flex-1 min-w-0">
                     <p className="text-sm font-medium text-foreground truncate">
                       {file.fileName}
@@ -538,6 +550,14 @@ export function PeerProfilePanel({
         {/* Spacer at bottom */}
         <div className="h-8" />
       </div>
+
+      {/* QR Code Modal */}
+      <QRCodeModal
+        peerId={peerId}
+        username={username || peerId}
+        isOpen={showQR}
+        onClose={() => setShowQR(false)}
+      />
     </div>
   );
 }

@@ -4,16 +4,22 @@ import { useState, useCallback, useEffect } from "react";
 import { Sidebar } from "./sidebar";
 import { ChatWindow } from "./chat-window";
 import { GroupChatWindow } from "./group-chat-window";
+import { SavedMessages } from "./saved-messages";
 import { EmptyState } from "./empty-state";
 import { OfflineBanner } from "./offline-banner";
 import { GlobalSearch } from "./global-search";
+import { OnboardingTour } from "./onboarding-tour";
 import { useMessenger } from "@/lib/messenger-store";
 import { cn } from "@/lib/utils";
+import { parseDeepLink, type DeepLinkPayload } from "@/lib/deep-links";
+import { logger } from "@/lib/logger";
+import { saveKnownPeer } from "@/lib/history";
 
 export function MessengerLayout() {
   const { activePeerId, activeGroupId, setActivePeer, setActiveGroup, loadHistory, loadGroupHistory, connectToPeer, connectionStates } = useMessenger();
   const [mobileChatOpen, setMobileChatOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [showSavedMessages, setShowSavedMessages] = useState(false);
 
   // Ctrl+K / Cmd+K keyboard shortcut
   useEffect(() => {
@@ -26,6 +32,38 @@ export function MessengerLayout() {
     document.addEventListener("keydown", handleKeyDown);
     return () => document.removeEventListener("keydown", handleKeyDown);
   }, []);
+
+  // Deep link handler — opens chat when jimmix:// link is received
+  useEffect(() => {
+    const handleDeepLink = async (event: Event) => {
+      const customEvent = event as CustomEvent<DeepLinkPayload>;
+      const payload = customEvent.detail;
+      logger.info("messenger-layout", "Handling deep link:", payload);
+
+      if (payload.peerId) {
+        // If username is provided, add to known peers
+        if (payload.username) {
+          await saveKnownPeer({
+            peerId: payload.peerId,
+            username: payload.username,
+            publicKeyRaw: "",
+            lastSeen: Date.now(),
+          });
+        }
+        // Open the chat
+        await handleSelectPeer(payload.peerId);
+      } else if (payload.qrData) {
+        // QR data could contain a peerId — try to parse
+        const parsed = parseDeepLink(payload.qrData);
+        if (parsed?.peerId) {
+          await handleSelectPeer(parsed.peerId);
+        }
+      }
+    };
+
+    window.addEventListener("jimmix:deep-link", handleDeepLink);
+    return () => window.removeEventListener("jimmix:deep-link", handleDeepLink);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleSelectPeer = useCallback(async (peerId: string) => {
     setActivePeer(peerId);
@@ -49,6 +87,7 @@ export function MessengerLayout() {
     setMobileChatOpen(false);
     setActivePeer(null);
     setActiveGroup(null);
+    setShowSavedMessages(false);
   };
 
   return (
@@ -75,6 +114,10 @@ export function MessengerLayout() {
           onSelectPeer={handleSelectPeer}
           onSelectGroup={handleSelectGroup}
           onOpenSearch={() => setSearchOpen(true)}
+          onOpenSavedMessages={() => {
+            setShowSavedMessages(true);
+            setMobileChatOpen(true);
+          }}
         />
       </div>
 
@@ -85,7 +128,14 @@ export function MessengerLayout() {
           !mobileChatOpen && "hidden md:flex"
         )}
       >
-        {activePeerId ? (
+        {showSavedMessages ? (
+          <SavedMessages
+            onBack={() => {
+              setShowSavedMessages(false);
+              handleBack();
+            }}
+          />
+        ) : activePeerId ? (
           <ChatWindow
             key={activePeerId}
             peerId={activePeerId}
@@ -109,6 +159,9 @@ export function MessengerLayout() {
         onSelectChat={handleSelectPeer}
         onSelectGroup={handleSelectGroup}
       />
+
+      {/* Onboarding Tour */}
+      <OnboardingTour />
     </div>
   );
 }

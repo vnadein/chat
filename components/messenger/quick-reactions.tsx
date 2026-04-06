@@ -23,11 +23,15 @@ interface QuickReactionsProps {
 /**
  * Quick reactions bar that appears on message hover.
  * Shows 6 most common emoji with ability to pick more via popover.
+ * Features bounce animation on click and fly-up visual feedback.
  */
 export function QuickReactions({ onSelect, currentReactions, myPeerId, className }: QuickReactionsProps) {
   const [open, setOpen] = useState(false);
   const [visible, setVisible] = useState(false);
+  const [bouncingEmoji, setBouncingEmoji] = useState<string | null>(null);
+  const [flyingEmoji, setFlyingEmoji] = useState<{ emoji: string; id: number } | null>(null);
   const hideTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flyCounterRef = useRef(0);
 
   const handleMouseEnter = useCallback(() => {
     if (hideTimerRef.current) clearTimeout(hideTimerRef.current);
@@ -46,6 +50,20 @@ export function QuickReactions({ onSelect, currentReactions, myPeerId, className
 
   const hasReacted = (emoji: string) =>
     myPeerId ? currentReactions?.some(r => r.emoji === emoji && r.peerId === myPeerId) : false;
+
+  const handleEmojiClick = useCallback((emoji: string) => {
+    // Trigger bounce animation
+    setBouncingEmoji(emoji);
+    setTimeout(() => setBouncingEmoji(null), 500);
+
+    // Trigger fly-up animation
+    flyCounterRef.current += 1;
+    setFlyingEmoji({ emoji, id: flyCounterRef.current });
+    setTimeout(() => setFlyingEmoji(null), 600);
+
+    // Call the onSelect handler
+    onSelect(emoji);
+  }, [onSelect]);
 
   return (
     <div
@@ -69,14 +87,16 @@ export function QuickReactions({ onSelect, currentReactions, myPeerId, className
       )}>
         {QUICK_REACTIONS.map((emoji) => {
           const reacted = hasReacted(emoji);
+          const isBouncing = bouncingEmoji === emoji;
           return (
             <button
               key={emoji}
-              onClick={() => onSelect(emoji)}
+              onClick={() => handleEmojiClick(emoji)}
               className={cn(
                 "inline-flex items-center justify-center w-7 h-7 rounded-full",
                 "text-sm leading-none transition-all duration-100",
                 "hover:scale-125 active:scale-110",
+                isBouncing && "animate-emoji-bounce",
                 reacted
                   ? "bg-primary/20 ring-1 ring-primary/40"
                   : "hover:bg-accent/50"
@@ -114,14 +134,16 @@ export function QuickReactions({ onSelect, currentReactions, myPeerId, className
             <div className="grid grid-cols-6 gap-1" role="listbox" aria-label="Choose a reaction">
               {EXTENDED_REACTIONS.map((emoji) => {
                 const reacted = hasReacted(emoji);
+                const isBouncing = bouncingEmoji === emoji;
                 return (
                   <button
                     key={emoji}
-                    onClick={() => { onSelect(emoji); setOpen(false); }}
+                    onClick={() => { handleEmojiClick(emoji); setOpen(false); }}
                     className={cn(
                       "inline-flex items-center justify-center w-8 h-8 rounded-lg",
                       "text-lg leading-none transition-all duration-100",
                       "hover:scale-125 active:scale-110",
+                      isBouncing && "animate-emoji-bounce",
                       reacted
                         ? "bg-primary/20 ring-1 ring-primary/40"
                         : "hover:bg-accent/50"
@@ -138,6 +160,19 @@ export function QuickReactions({ onSelect, currentReactions, myPeerId, className
           </PopoverContent>
         </Popover>
       </div>
+
+      {/* Fly-up emoji animation overlay */}
+      {flyingEmoji && (
+        <div
+          key={flyingEmoji.id}
+          className="absolute inset-x-0 bottom-full flex justify-center pointer-events-none"
+          aria-hidden="true"
+        >
+          <span className="animate-emoji-fly-up text-lg">
+            {flyingEmoji.emoji}
+          </span>
+        </div>
+      )}
     </div>
   );
 }

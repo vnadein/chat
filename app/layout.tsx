@@ -3,6 +3,7 @@ import { Inter } from 'next/font/google'
 import { CryptoPolyfill } from '@/components/crypto-polyfill'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { Toaster } from '@/components/ui/sonner'
+import { DeepLinkRegistrar } from '@/components/messenger/deep-link-registrar'
 import './globals.css'
 
 const inter = Inter({ subsets: ["latin"], variable: "--font-inter" });
@@ -41,6 +42,7 @@ export default function RootLayout({
       <body className={`${inter.variable} font-sans antialiased`}>
         <ErrorBoundary>
           <CryptoPolyfill>
+            <DeepLinkRegistrar />
             {children}
           </CryptoPolyfill>
           <Toaster />

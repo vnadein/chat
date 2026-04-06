@@ -71,7 +71,58 @@ export function showInAppNotification(
   toast(title, {
     description: body,
     duration: 4000,
-    onClick: () => onClick?.(),
+    ...(onClick ? { action: { label: "Open", onClick } } : {}),
+  });
+}
+
+// ── Specific Event Toasts ───────────────────────────────────────────────────
+
+export function toastContactOnline(alias: string, onClick?: () => void) {
+  toast.success(`${alias} is now online`, {
+    description: "Contact came online",
+    duration: 3000,
+    ...(onClick ? { action: { label: "Open", onClick } } : {}),
+  });
+}
+
+export function toastMessageSent() {
+  toast.success("✓ Message delivered", {
+    duration: 2000,
+  });
+}
+
+export function toastFileTransferComplete(direction: "sent" | "received", fileName?: string) {
+  toast.success(direction === "sent" ? "File sent" : "File received", {
+    description: fileName || "File transfer complete",
+    duration: 3000,
+  });
+}
+
+export function toastVoiceMessageSent() {
+  toast.success("Voice message delivered", {
+    duration: 2000,
+  });
+}
+
+export function toastContactRequestAccepted(alias: string, onClick?: () => void) {
+  toast.success(`You're now friends with ${alias}`, {
+    description: "Contact request accepted",
+    duration: 4000,
+    ...(onClick ? { action: { label: "Open", onClick } } : {}),
+  });
+}
+
+export function toastGroupCreated(name: string) {
+  toast.success(`Group ${name} created`, {
+    description: "Group created",
+    duration: 3000,
+  });
+}
+
+export function toastMessageFailed() {
+  toast.error("Message failed to send", {
+    description: "Tap the ⚠️ icon to retry",
+    duration: 4000,
   });
 }
 

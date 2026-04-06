@@ -29,7 +29,7 @@ export interface ChatMessage {
   fileMimeType?: string
   fileDataUrl?: string
   timestamp: number
-  status: "sent" | "delivered" | "read"
+  status: "sent" | "delivered" | "read" | "failed" | "queued"
   isEdited?: boolean
   editedAt?: number
   isDeleted?: boolean
@@ -43,7 +43,7 @@ export interface ChatMessage {
     fileDataUrl?: string
   }
   reactions?: Array<{ emoji: string; peerId: string; peerAlias: string }>
-  forwardedFrom?: { peerId: string; originalPeerId?: string; originalTimestamp?: number }
+  forwardedFrom?: { peerId: string; alias?: string; originalPeerId?: string; originalTimestamp?: number }
   expiresAt?: number
   isForwarded?: boolean
   isPending?: boolean
@@ -886,7 +886,25 @@ export class PeerManager {
             return
           }
           if (raw.type === "message-edited") {
-            this.emit("message-edited", { peerId, ...raw })
+            const { messageId, payload, editedAt } = raw as { messageId: string; payload: string; editedAt: number }
+            const key = this.sharedKeys.get(peerId)
+            if (key && payload) {
+              decryptMessage(key, payload).then((newContent) => {
+                // Check if newContent is a JSON command (from old format) or plain text
+                let content = newContent
+                try {
+                  const cmd = JSON.parse(newContent)
+                  if (cmd.newContent) content = cmd.newContent
+                } catch { /* plain text */ }
+                this.emit("message-edited", { peerId, messageId, newContent: content, editedAt })
+              }).catch(() => {
+                // Fallback: emit as-is if decryption fails
+                this.emit("message-edited", { peerId, messageId, newContent: "", editedAt })
+              })
+            } else {
+              // Already has newContent from local emit
+              this.emit("message-edited", { peerId, ...raw })
+            }
             return
           }
           if (raw.type === "message-deleted") {
@@ -1221,7 +1239,7 @@ export class PeerManager {
     const group = await getGroup(groupId)
     if (!group) return false
 
-    const encrypted = await encryptMessage(groupKey, JSON.stringify({ type: "edit", messageId, newContent }))
+    const encrypted = await encryptMessage(groupKey, JSON.stringify({ type: "edit", messageId, newContent, editedAt: Date.now() }))
     for (const memberId of group.members) {
       if (memberId !== this.myId) {
         const channel = this.channels.get(memberId)
@@ -1234,7 +1252,7 @@ export class PeerManager {
     const target = stored.find(m => m.id === messageId)
     if (target) {
       const newEncrypted = await encryptMessage(groupKey, newContent)
-      await saveGroupMessage({ ...target, content: newEncrypted })
+      await saveGroupMessage({ ...target, content: newEncrypted, isEdited: true, editedAt: Date.now() })
     }
     return true
   }
@@ -1513,9 +1531,14 @@ export class PeerManager {
     const key = this.sharedKeys.get(peerId)
     if (!channel || channel.readyState !== "open" || !key) return
 
+    const editedAt = Date.now()
+    // Send newContent in plain text within the event metadata (payload stays encrypted for wire)
     encryptMessage(key, newContent).then(async (encrypted: string) => {
-      channel.send(JSON.stringify({ type: "message-edited", messageId, payload: encrypted }))
+      channel.send(JSON.stringify({ type: "message-edited", messageId, payload: encrypted, editedAt }))
     })
+
+    // Also emit locally so the sender's UI updates immediately
+    this.emit("message-edited", { peerId, messageId, newContent, editedAt })
   }
 
   sendDeleteMessage(messageId: string, peerId: string) {
@@ -1524,7 +1547,7 @@ export class PeerManager {
     channel.send(JSON.stringify({ type: "message-deleted", messageId }))
   }
 
-  async updateProfile(updates: { displayName?: string; avatar?: string | null }) {
+  async updateProfile(updates: { displayName?: string; avatar?: string | null; bio?: string | null }) {
     if (!this.keyPair) return
     const { saveProfileUpdate, loadStoredIdentity } = await import("./identity")
     const current = loadStoredIdentity()
@@ -1534,9 +1557,10 @@ export class PeerManager {
       ...current,
       displayName: updates.displayName ?? current.displayName,
       avatar: updates.avatar === null ? undefined : (updates.avatar ?? current.avatar),
+      bio: updates.bio === null ? undefined : (updates.bio ?? current.bio),
       updatedAt: Date.now(),
     }
-    saveProfileUpdate({ avatar: updated.avatar, displayName: updated.displayName })
+    saveProfileUpdate({ avatar: updated.avatar, displayName: updated.displayName, bio: updated.bio })
     this.myAlias = updated.displayName || this.myAlias
 
     this.send({
@@ -1544,6 +1568,7 @@ export class PeerManager {
       peerId: this.myId,
       avatar: updated.avatar,
       displayName: updated.displayName,
+      bio: updated.bio,
       updatedAt: updated.updatedAt,
     })
   }

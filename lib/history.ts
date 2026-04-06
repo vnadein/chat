@@ -37,6 +37,7 @@ export interface KnownPeer {
   username: string;
   publicKeyRaw: string;
   lastSeen: number;
+  isPinned?: boolean;
 }
 
 export interface StoredGroup {
@@ -67,7 +68,7 @@ export interface StoredGroupMessage {
 }
 
 const DB_NAME = "jimmix-messenger";
-const DB_VERSION = 9;
+const DB_VERSION = 10;
 const STORE = "messages";
 const PEERS_STORE = "known_peers";
 const GROUPS_STORE = "groups";
@@ -75,6 +76,7 @@ const GROUP_MESSAGES_STORE = "group_messages";
 const BLOCKED_STORE = "blocked_peers";
 const ARCHIVED_STORE = "archived_chats";
 const MUTED_STORE = "muted_chats";
+const SAVED_MESSAGES_STORE = "saved_messages";
 
 let db: IDBDatabase | null = null;
 
@@ -109,6 +111,11 @@ function openDB(): Promise<IDBDatabase> {
       }
       if (!d.objectStoreNames.contains(MUTED_STORE)) {
         d.createObjectStore(MUTED_STORE, { keyPath: "chatId" });
+      }
+      if (!d.objectStoreNames.contains(SAVED_MESSAGES_STORE)) {
+        const store = d.createObjectStore(SAVED_MESSAGES_STORE, { keyPath: "id" });
+        store.createIndex("timestamp", "timestamp");
+        store.createIndex("originalPeerId", "originalPeerId");
       }
     };
     req.onsuccess = () => {
@@ -231,6 +238,40 @@ export async function getKnownPeers(): Promise<KnownPeer[]> {
     logger.error("history", "getKnownPeers failed", err);
     return [];
   }
+}
+
+export async function pinChat(peerId: string): Promise<void> {
+  try {
+    const peers = await getKnownPeers();
+    const peer = peers.find(p => p.peerId === peerId);
+    if (!peer) return;
+    await saveKnownPeer({ ...peer, isPinned: true });
+  } catch (err) {
+    logger.error("history", "pinChat failed", err);
+  }
+}
+
+export async function unpinChat(peerId: string): Promise<void> {
+  try {
+    const peers = await getKnownPeers();
+    const peer = peers.find(p => p.peerId === peerId);
+    if (!peer) return;
+    await saveKnownPeer({ ...peer, isPinned: false });
+  } catch (err) {
+    logger.error("history", "unpinChat failed", err);
+  }
+}
+
+export async function togglePinChat(peerId: string): Promise<boolean> {
+  const peers = await getKnownPeers();
+  const peer = peers.find(p => p.peerId === peerId);
+  const newState = !peer?.isPinned;
+  if (newState) {
+    await pinChat(peerId);
+  } else {
+    await unpinChat(peerId);
+  }
+  return newState;
 }
 
 export async function saveGroup(group: StoredGroup): Promise<void> {
@@ -791,5 +832,104 @@ export async function deleteKnownPeer(peerId: string): Promise<void> {
     });
   } catch (err) {
     logger.error("history", "deleteKnownPeer failed", err);
+  }
+}
+
+// ── Saved Messages ────────────────────────────────────────────────────────────
+
+export interface SavedMessage extends Omit<StoredMessage, "peerId"> {
+  /** The peerId this message was originally from */
+  originalPeerId: string;
+  /** The alias of the original sender */
+  originalFromAlias?: string;
+  /** When this message was saved */
+  savedAt: number;
+}
+
+export async function saveSavedMessage(msg: SavedMessage): Promise<void> {
+  try {
+    const d = await openDB();
+    await new Promise<void>((res, rej) => {
+      const tx = d.transaction(SAVED_MESSAGES_STORE, "readwrite");
+      tx.objectStore(SAVED_MESSAGES_STORE).put(msg);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  } catch (err) {
+    logger.error("history", "saveSavedMessage failed", err);
+  }
+}
+
+export async function getSavedMessages(): Promise<SavedMessage[]> {
+  try {
+    const d = await openDB();
+    return new Promise((res, rej) => {
+      const tx = d.transaction(SAVED_MESSAGES_STORE, "readonly");
+      const idx = tx.objectStore(SAVED_MESSAGES_STORE).index("timestamp");
+      const req = idx.getAll();
+      req.onsuccess = () => res((req.result as SavedMessage[]).sort((a, b) => a.timestamp - b.timestamp));
+      req.onerror = () => rej(req.error);
+    });
+  } catch (err) {
+    logger.error("history", "getSavedMessages failed", err);
+    return [];
+  }
+}
+
+export async function deleteSavedMessage(id: string): Promise<void> {
+  try {
+    const d = await openDB();
+    await new Promise<void>((res, rej) => {
+      const tx = d.transaction(SAVED_MESSAGES_STORE, "readwrite");
+      tx.objectStore(SAVED_MESSAGES_STORE).delete(id);
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  } catch (err) {
+    logger.error("history", "deleteSavedMessage failed", err);
+  }
+}
+
+export async function clearAllSavedMessages(): Promise<void> {
+  try {
+    const d = await openDB();
+    await new Promise<void>((res, rej) => {
+      const tx = d.transaction(SAVED_MESSAGES_STORE, "readwrite");
+      tx.objectStore(SAVED_MESSAGES_STORE).clear();
+      tx.oncomplete = () => res();
+      tx.onerror = () => rej(tx.error);
+    });
+  } catch (err) {
+    logger.error("history", "clearAllSavedMessages failed", err);
+  }
+}
+
+export async function isMessageSaved(messageId: string): Promise<boolean> {
+  try {
+    const d = await openDB();
+    return new Promise((res, rej) => {
+      const tx = d.transaction(SAVED_MESSAGES_STORE, "readonly");
+      const req = tx.objectStore(SAVED_MESSAGES_STORE).get(messageId);
+      req.onsuccess = () => res(!!req.result);
+      req.onerror = () => rej(req.error);
+    });
+  } catch (err) {
+    logger.error("history", "isMessageSaved failed", err);
+    return false;
+  }
+}
+
+export async function getSavedMessagesCount(): Promise<number> {
+  try {
+    const d = await openDB();
+    return new Promise((res, rej) => {
+      const tx = d.transaction(SAVED_MESSAGES_STORE, "readonly");
+      const req = tx.objectStore(SAVED_MESSAGES_STORE).count();
+      req.onsuccess = () => res(req.result);
+      req.onerror = () => rej(req.error);
+    });
+  } catch (err) {
+    logger.error("history", "getSavedMessagesCount failed", err);
+    return 0;
   }
 }

@@ -1,6 +1,7 @@
 "use client";
 import { logger } from "@/lib/logger"
-import { showMessageNotification, isSoundEnabled, getNotificationPrefs, useAutoRequestPermission, requestNotificationPermission } from "@/lib/notifications"
+import { showMessageNotification, isSoundEnabled, getNotificationPrefs, useAutoRequestPermission, requestNotificationPermission, toastContactOnline, toastMessageSent, toastFileTransferComplete, toastVoiceMessageSent, toastContactRequestAccepted, toastGroupCreated, toastMessageFailed } from "@/lib/notifications"
+import { hapticSuccess, hapticMedium } from "@/lib/haptic"
 
 import React, {
   createContext,
@@ -60,7 +61,7 @@ interface MessengerState {
     createdAt: number;
   }>;
   pinnedMessages: Record<string, Array<{ id: string; content: string; fromMe: boolean; timestamp: number; type: "text" | "file" | "sticker" | "poll" | "location"; fileName?: string }>>;
-  peerProfiles: Record<string, { avatar?: string; displayName?: string; updatedAt?: number }>;  // Profile info for other peers
+  peerProfiles: Record<string, { avatar?: string; displayName?: string; bio?: string; updatedAt?: number }>;  // Profile info for other peers
   typingPeers: Record<string, boolean>;  // peerId -> isTyping
   unreadCounts: Record<string, number>;  // peerId -> unread count
 }
@@ -117,9 +118,9 @@ interface MessengerActions {
   requestRecoveryShares: () => void;
   recoverAccount: (shares: string[]) => Promise<string>;
   // Profile & Group Settings
-  updateProfile: (updates: { displayName?: string; avatar?: string | null }) => Promise<void>;
+  updateProfile: (updates: { displayName?: string; avatar?: string | null; bio?: string }) => Promise<void>;
   updateGroup: (groupId: string, updates: { name?: string; avatar?: string | null }) => Promise<void>;
-  // Block / Archive / Mute
+  // Block / Archive / Mute / Pin
   blockPeer: (peerId: string, alias: string) => Promise<void>;
   unblockPeer: (peerId: string) => Promise<void>;
   getBlockedPeers: () => Promise<Array<{ peerId: string; alias: string; blockedAt: number }>>;
@@ -129,6 +130,10 @@ interface MessengerActions {
   muteChat: (chatId: string, isGroup: boolean) => Promise<void>;
   unmuteChat: (chatId: string) => Promise<void>;
   isMuted: (chatId: string) => boolean;
+  pinChat: (peerId: string) => Promise<void>;
+  unpinChat: (peerId: string) => Promise<void>;
+  togglePinChat: (peerId: string) => Promise<boolean>;
+  isPinned: (peerId: string) => boolean;
   // Reactions & Forward
   addReaction: (peerId: string, messageId: string, emoji: string) => Promise<void>;
   removeReaction: (peerId: string, messageId: string) => Promise<void>;
@@ -138,6 +143,7 @@ interface MessengerActions {
   // Search
   searchMessages: (peerId: string, query: string) => Promise<Array<{ id: string; content: string; timestamp: number }>>;
   markChatRead: (peerId: string) => void;
+  markChatUnread: (peerId: string) => void;
 }
 
 type MessengerCtx = MessengerState & MessengerActions;
@@ -171,9 +177,10 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     createdAt: number;
   }>>([]);
   const [pinnedMessages, setPinnedMessages] = useState<Record<string, Array<{ id: string; content: string; fromMe: boolean; timestamp: number; type: "text" | "file" | "sticker" | "poll" | "location"; fileName?: string }>>>({});
-  const [peerProfiles, setPeerProfiles] = useState<Record<string, { avatar?: string; displayName?: string; updatedAt?: number }>>({});
+  const [peerProfiles, setPeerProfiles] = useState<Record<string, { avatar?: string; displayName?: string; bio?: string; updatedAt?: number }>>({});
   const [typingPeers, setTypingPeers] = useState<Record<string, boolean>>({});
   const [unreadCounts, setUnreadCounts] = useState<Record<string, number>>({});
+  const [mutedChats, setMutedChats] = useState<Set<string>>(new Set());
   const bound = useRef(false);
   // Ref to always have access to the latest messages (avoid stale closures)
   const messagesRef = useRef<Record<string, ChatMessage[]>>({});
@@ -181,6 +188,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   const activePeerIdRef = useRef<string | null>(null);
   const activeGroupIdRef = useRef<string | null>(null);
   const mutedChatsRef = useRef<Set<string>>(new Set());
+  const flushQueuedMessagesRef = useRef<((peerId: string) => Promise<void>) | null>(null);
 
   // Keep refs в sync
   useEffect(() => {
@@ -302,7 +310,8 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         const isMutedChat = mutedChatsRef.current.has(msg.peerId);
 
         if (!isChatActive && !isMutedChat) {
-          const senderName = msg.fromAlias || msg.peerId.slice(0, 8);
+          const msgWithAlias = msg as ChatMessage & { fromAlias?: string };
+          const senderName = msgWithAlias.fromAlias || msg.peerId.slice(0, 8);
           const preview = prefs.messagePreview
             ? msg.type === "file"
               ? `📎 ${msg.fileName || "File"}`
@@ -322,7 +331,31 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
 
     peerManager.on("connection-state", (data) => {
       const { peerId, state } = data as { peerId: string; state: string };
-      setConnectionStates((prev) => ({ ...prev, [peerId]: state }));
+      setConnectionStates((prev) => {
+        const prevState = prev[peerId];
+        // Show toast when peer goes from non-connected to connected
+        if (state === "connected" && prevState !== "connected" && prevState !== "connecting") {
+          // Find peer alias from knownPeers or peers
+          getKnownPeers().then(kp => {
+            const found = kp.find(k => k.peerId === peerId);
+            if (found) {
+              const alias = found.username.startsWith("@") ? found.username : `@${found.username}`;
+              toastContactOnline(alias, () => {
+                setActivePeerId(peerId);
+              });
+              hapticMedium();
+            }
+          }).catch(() => {});
+
+          // Flush queued messages for this peer
+          if (flushQueuedMessagesRef.current) {
+            flushQueuedMessagesRef.current(peerId).catch(err => {
+              logger.error("messenger-store", "flushQueuedMessages failed", err)
+            });
+          }
+        }
+        return { ...prev, [peerId]: state };
+      });
     });
 
     peerManager.on("file-progress", (data) => {
@@ -352,6 +385,8 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         if (prev.find(g => g.id === group.id)) return prev;
         return [...prev, group];
       });
+      // Toast notification
+      toastGroupCreated(group.name);
     });
 
     peerManager.on("group-message", (data) => {
@@ -435,6 +470,12 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
           }
           return updated;
         });
+        // Toast notification
+        if (alias) {
+          toastContactRequestAccepted(alias, () => {
+            setActivePeerId(from);
+          });
+        }
       } else {
         // Declined - remove chat
         const { declinePendingContact } = await import("./history");
@@ -591,14 +632,15 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
 
     // Handle profile update from peer
     peerManager.on("profile-updated", (data) => {
-      const { peerId, avatar, displayName } = data as {
+      const { peerId, avatar, displayName, bio } = data as {
         peerId: string;
         avatar?: string;
         displayName?: string;
+        bio?: string;
       };
-      
-      logger.info("messenger-store", ['[store] >>>> Received profile-updated event from peerManager:', peerId, { avatar: avatar ? 'set' : 'null', displayName }].join(" "))
-      
+
+      logger.info("messenger-store", ['[store] >>>> Received profile-updated event from peerManager:', peerId, { avatar: avatar ? 'set' : 'null', displayName, bio }].join(" "))
+
       // Update peer profiles state
       setPeerProfiles(prev => ({
         ...prev,
@@ -606,6 +648,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
           ...prev[peerId],
           avatar: avatar !== undefined ? avatar : prev[peerId]?.avatar,
           displayName: displayName !== undefined ? displayName : prev[peerId]?.displayName,
+          bio: bio !== undefined ? bio : prev[peerId]?.bio,
           updatedAt: Date.now(),
         },
       }));
@@ -852,6 +895,51 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     setMessages((prev) => ({ ...prev, [peerId]: stored as ChatMessage[] }));
   }, []);
 
+  // ── Offline queue flush ──────────────────────────────────────────────────
+
+  const flushQueuedMessages = useCallback(async (peerId: string) => {
+    const { getQueuedChatMessages, dequeueChatMessage } = await import("./offline-queue");
+    const queued = await getQueuedChatMessages(peerId);
+    if (queued.length === 0) return;
+
+    logger.info("messenger-store", `[store] Flushing ${queued.length} queued messages for peer ${peerId}`);
+
+    for (const q of queued) {
+      try {
+        // Update status from "queued" to "sent" optimistically
+        setMessages(prev => {
+          const list = prev[peerId] ?? [];
+          return {
+            ...prev,
+            [peerId]: list.map(m => m.id === q.id ? { ...m, status: "sent" as const } : m),
+          };
+        });
+
+        if (q.type === "text") {
+          await peerManager.sendMessage(peerId, q.content, q.replyToId, q.expiresAt);
+        }
+        // file type flush can be added later
+
+        await dequeueChatMessage(q.id);
+      } catch (err) {
+        logger.error("messenger-store", `Failed to flush queued message ${q.id}`, err);
+        // Mark as failed
+        setMessages(prev => {
+          const list = prev[peerId] ?? [];
+          return {
+            ...prev,
+            [peerId]: list.map(m => m.id === q.id ? { ...m, status: "failed" as const } : m),
+          };
+        });
+      }
+    }
+  }, []);
+
+  // Keep ref in sync so wireEvents can call the latest version
+  useEffect(() => {
+    flushQueuedMessagesRef.current = flushQueuedMessages;
+  }, [flushQueuedMessages]);
+
   const connectToPeer = useCallback(
     async (peerId: string) => {
       setConnectionStates((prev) => ({ ...prev, [peerId]: "connecting" }));
@@ -862,7 +950,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   );
 
   const sendText = useCallback(
-    async (peerId: string, text: string, replyToId?: string, replyToContent?: { content: string; fromMe: boolean }, expiresAt?: number) => {
+    async (peerId: string, text: string, replyToId?: string, replyToContent?: { content: string; fromMe: boolean; type?: "text" | "file" | "sticker" | "poll" | "location"; fileName?: string; fileDataUrl?: string }, expiresAt?: number) => {
       // Check if this peer is fully known (has publicKey) - if not, send as contact request
       const kp = knownPeers.find(k => k.peerId === peerId);
       const hasRealKey = kp && kp.publicKeyRaw;
@@ -886,12 +974,49 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         getKnownPeers().then(setKnownPeers);
         return;
       }
+
+      // Check if connected — if not, queue the message offline
+      const connState = connectionStates[peerId];
+      if (connState !== "connected") {
+        const msgId = generateId();
+        const queuedMsg: ChatMessage = {
+          id: msgId,
+          peerId,
+          fromMe: true,
+          content: text,
+          type: "text",
+          timestamp: Date.now(),
+          status: "queued",
+          replyTo: replyToId ? { messageId: replyToId, content: replyToContent?.content || "", fromMe: replyToContent?.fromMe ?? false, type: replyToContent?.type } : undefined,
+          expiresAt,
+        };
+        addMessage(peerId, queuedMsg);
+
+        // Persist to IndexedDB
+        const { enqueueChatMessage } = await import("./offline-queue");
+        await enqueueChatMessage({
+          id: msgId,
+          peerId,
+          content: text,
+          type: "text",
+          replyToId,
+          replyToContent,
+          expiresAt,
+          timestamp: Date.now(),
+          attempts: 0,
+        });
+        return;
+      }
+
       const msg = await peerManager.sendMessage(peerId, text, replyToId, expiresAt);
       if (msg) {
         addMessage(peerId, msg);
+        // Toast notification for message sent
+        toastMessageSent();
+        hapticSuccess();
       }
     },
-    [addMessage, knownPeers]
+    [addMessage, knownPeers, connectionStates]
   );
 
   const addKnownPeer = useCallback(async (peerId: string, username: string, publicKeyRaw: string, lastSeen: number) => {
@@ -1227,6 +1352,14 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
+  const markChatUnread = useCallback((peerId: string) => {
+    setUnreadCounts((prev) => {
+      const current = prev[peerId] ?? 0;
+      if (current > 0) return prev; // already unread
+      return { ...prev, [peerId]: 1 };
+    });
+  }, []);
+
   // ── Social Recovery ──────────────────────────────────────────────────────────
 
   const setupRecovery = useCallback(async (
@@ -1302,11 +1435,11 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     return secretKey;
   }, []);
 
-  const updateProfile = useCallback(async (updates: { displayName?: string; avatar?: string | null }): Promise<void> => {
-    saveProfileUpdate(updates);
-    
+  const updateProfile = useCallback(async (updates: { displayName?: string; avatar?: string | null; bio?: string }): Promise<void> => {
+    saveProfileUpdate({ ...updates, bio: updates.bio ?? null });
+
     // Update local state
-    if (updates.displayName !== undefined || updates.avatar !== undefined) {
+    if (updates.displayName !== undefined || updates.avatar !== undefined || updates.bio !== undefined) {
       const currentIdentity = loadStoredIdentity();
       if (currentIdentity) {
         setMyIdentity(currentIdentity);
@@ -1370,8 +1503,6 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     return gac();
   }, []);
 
-  const [mutedChats, setMutedChats] = useState<Set<string>>(new Set());
-
   useEffect(() => {
     import("./history").then(({ getMutedChats }) => {
       getMutedChats().then(chats => {
@@ -1391,6 +1522,31 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     setMutedChats(prev => { const next = new Set(prev); next.delete(chatId); return next; });
   }, []);
   const isMuted = useCallback((chatId: string) => mutedChats.has(chatId), [mutedChats]);
+
+  // ── Pin / Unpin ─────────────────────────────────────────────────────────────
+
+  const pinChat = useCallback(async (peerId: string) => {
+    const { pinChat: pc } = await import("./history");
+    await pc(peerId);
+    await refreshKnownPeers();
+  }, [refreshKnownPeers]);
+
+  const unpinChat = useCallback(async (peerId: string) => {
+    const { unpinChat: uc } = await import("./history");
+    await uc(peerId);
+    await refreshKnownPeers();
+  }, [refreshKnownPeers]);
+
+  const togglePinChat = useCallback(async (peerId: string) => {
+    const { togglePinChat: tpc } = await import("./history");
+    const isNowPinned = await tpc(peerId);
+    await refreshKnownPeers();
+    return isNowPinned;
+  }, [refreshKnownPeers]);
+
+  const isPinned = useCallback((peerId: string) => {
+    return knownPeers.some(kp => kp.peerId === peerId && kp.isPinned);
+  }, [knownPeers]);
 
   // ── Reactions & Forward ─────────────────────────────────────────────────────
 
@@ -1413,6 +1569,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         return { ...m, reactions: [...reactions] };
       }),
     }));
+    hapticMedium();
   }, [messages, myAlias]);
 
   const removeReaction = useCallback(async (peerId: string, messageId: string) => {
@@ -1425,14 +1582,42 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         return { ...m, reactions: (m.reactions || []).filter(r => r.peerId !== myAlias) };
       }),
     }));
+    hapticMedium();
   }, [myAlias]);
 
   const forwardMessage = useCallback(async (messageId: string, targetPeerId: string) => {
     const sourceMsg = Object.values(messages).flat().find(m => m.id === messageId);
     if (!sourceMsg) return;
-    const fwdContent = `[Forwarded]\n${sourceMsg.content}`;
-    await sendText(targetPeerId, fwdContent);
-  }, [messages, sendText]);
+
+    // Find original sender alias
+    const originalAlias = sourceMsg.fromMe
+      ? (myAlias || "You")
+      : sourceMsg.peerId;
+
+    // Send the message
+    await sendText(targetPeerId, sourceMsg.content);
+
+    // Find the newly sent message and add forwardedFrom metadata
+    setTimeout(() => {
+      setMessages((prev) => {
+        const targetMsgs = prev[targetPeerId] ?? [];
+        if (targetMsgs.length === 0) return prev;
+
+        // Find the last message (most recently sent)
+        const lastMsg = targetMsgs[targetMsgs.length - 1];
+        if (!lastMsg || !lastMsg.fromMe) return prev;
+
+        return {
+          ...prev,
+          [targetPeerId]: targetMsgs.map((m) =>
+            m.id === lastMsg.id
+              ? { ...m, forwardedFrom: { peerId: targetPeerId, alias: originalAlias, originalPeerId: sourceMsg.peerId, originalTimestamp: sourceMsg.timestamp } }
+              : m
+          ),
+        };
+      });
+    }, 100);
+  }, [messages, sendText, myAlias]);
 
   // ── Notifications ───────────────────────────────────────────────────────────
 
@@ -1491,6 +1676,13 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
       const msg = await peerManager.sendFile(peerId, file, replyToId);
       if (msg) {
         addMessage(peerId, msg);
+        // Toast notification for file/voice transfer
+        if (msg.type === "file" && msg.fileMimeType?.startsWith("audio/")) {
+          toastVoiceMessageSent();
+        } else {
+          toastFileTransferComplete("sent", msg.fileName);
+        }
+        hapticSuccess();
       }
     },
     addKnownPeer,
@@ -1541,12 +1733,17 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     muteChat,
     unmuteChat,
     isMuted,
+    pinChat,
+    unpinChat,
+    togglePinChat,
+    isPinned,
     addReaction,
     removeReaction,
     forwardMessage,
     requestNotificationPermission,
     searchMessages,
     markChatRead,
+    markChatUnread,
   };
 
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;

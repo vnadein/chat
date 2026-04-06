@@ -26,12 +26,16 @@ function ProfileForm({ onClose }: { onClose: () => void }) {
   const { myAlias, myIdentity, updateProfile } = useMessenger();
   const [avatar, setAvatar] = useState<string | null>(myIdentity?.avatar || null);
   const [displayName, setDisplayName] = useState(myIdentity?.displayName || "");
+  const [bio, setBio] = useState(myIdentity?.bio || "");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const broadcastProfileUpdate = (newAvatar?: string | null, newDisplayName?: string | null) => {
-    peerManager.updateProfile({ avatar: newAvatar ?? undefined, displayName: newDisplayName ?? undefined });
+  const bioCharCount = bio.length;
+  const bioMaxChars = 200;
+
+  const broadcastProfileUpdate = (newAvatar?: string | null, newDisplayName?: string | null, newBio?: string) => {
+    peerManager.updateProfile({ avatar: newAvatar ?? undefined, displayName: newDisplayName ?? undefined, bio: newBio ?? undefined });
   };
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -69,10 +73,11 @@ function ProfileForm({ onClose }: { onClose: () => void }) {
     setError("");
 
     try {
-      const updates: { displayName?: string; avatar?: string | null } = {};
+      const updates: { displayName?: string; avatar?: string | null; bio?: string } = {};
 
       const displayNameChanged = (displayName.trim() || myAlias) !== (myIdentity?.displayName || myAlias);
       const avatarChanged = avatar !== (myIdentity?.avatar || null);
+      const bioChanged = bio !== (myIdentity?.bio || "");
 
       if (displayNameChanged) {
         updates.displayName = displayName.trim() || myAlias;
@@ -80,11 +85,18 @@ function ProfileForm({ onClose }: { onClose: () => void }) {
       if (avatarChanged) {
         updates.avatar = avatar;
       }
+      if (bioChanged) {
+        updates.bio = bio.trim() || "";
+      }
 
       await updateProfile(updates);
 
-      if (displayNameChanged || avatarChanged) {
-        broadcastProfileUpdate(avatarChanged ? avatar : undefined, displayNameChanged ? updates.displayName : undefined);
+      if (displayNameChanged || avatarChanged || bioChanged) {
+        broadcastProfileUpdate(
+          avatarChanged ? avatar : undefined,
+          displayNameChanged ? updates.displayName : undefined,
+          bioChanged ? updates.bio : undefined
+        );
       }
 
       onClose();
@@ -180,6 +192,43 @@ function ProfileForm({ onClose }: { onClose: () => void }) {
           <p className="text-xs text-muted-foreground mt-1">
             Your username is @{myAlias}. This display name will be shown to your contacts.
           </p>
+        </div>
+
+        {/* Bio Section */}
+        <div>
+          <label className="block text-sm font-medium text-foreground mb-1.5">
+            About
+          </label>
+          <textarea
+            value={bio}
+            onChange={(e) => {
+              if (e.target.value.length <= bioMaxChars) {
+                setBio(e.target.value);
+              }
+            }}
+            placeholder="Write a few words about yourself..."
+            maxLength={bioMaxChars}
+            rows={3}
+            className={cn(
+              "w-full px-3 py-3 rounded-xl border bg-background text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 transition resize-none",
+              error
+                ? "border-destructive focus:ring-destructive/20"
+                : "border-input focus:ring-primary/20 focus:border-primary"
+            )}
+          />
+          <div className="flex items-center justify-between mt-1">
+            <p className="text-xs text-muted-foreground">
+              This will be visible to your contacts.
+            </p>
+            <span className={cn(
+              "text-xs tabular-nums",
+              bioCharCount > bioMaxChars * 0.9
+                ? "text-amber-500"
+                : "text-muted-foreground"
+            )}>
+              {bioCharCount}/{bioMaxChars}
+            </span>
+          </div>
         </div>
 
         {/* Error */}

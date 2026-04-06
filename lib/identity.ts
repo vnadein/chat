@@ -31,6 +31,7 @@ export interface IdentityRecord {
   salt: string              // base64, 16-byte PBKDF2 salt
   avatar?: string           // base64 data URL of profile picture
   displayName?: string      // optional display name shown to contacts
+  bio?: string              // optional bio, max 200 chars
 }
 
 const STORAGE_KEY = "jimmix:identity"
@@ -272,7 +273,7 @@ export function loadStoredIdentity(): IdentityRecord | null {
   }
 }
 
-export function saveProfileUpdate(updates: { avatar?: string | null; displayName?: string | null }): void {
+export function saveProfileUpdate(updates: { avatar?: string | null; displayName?: string | null; bio?: string | null }): void {
   if (typeof localStorage !== "undefined") {
     const raw = localStorage.getItem(STORAGE_KEY)
     if (!raw) return
@@ -290,6 +291,13 @@ export function saveProfileUpdate(updates: { avatar?: string | null; displayName
           delete record.displayName
         } else {
           record.displayName = updates.displayName
+        }
+      }
+      if (updates.bio !== undefined) {
+        if (updates.bio === null || updates.bio === "") {
+          delete record.bio
+        } else {
+          record.bio = updates.bio.slice(0, 200)
         }
       }
       localStorage.setItem(STORAGE_KEY, JSON.stringify(record))

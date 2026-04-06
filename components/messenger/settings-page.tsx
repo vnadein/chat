@@ -8,7 +8,7 @@ import {
   Trash2, Github, Moon, Sun, Monitor, Volume2, VolumeX,
   MessageSquare, Eye, EyeOff, Type, Image as ImageIcon,
   RotateCcw, Copy, Check, Key, LogOut, AlertTriangle,
-  FileText, HardDrive, Users, Ban,
+  FileText, HardDrive, Users, Ban, Grid,
 } from "lucide-react";
 
 import { useMessenger } from "@/lib/messenger-store";
@@ -56,6 +56,15 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Badge } from "@/components/ui/badge";
+import {
+  getChatBg,
+  setChatBg,
+  removeChatBg,
+  BG_PATTERNS,
+  getPatternClass,
+  fileToDataUrl,
+  type ChatBgPattern,
+} from "@/lib/chat-bg";
 
 // ── Types ──────────────────────────────────────────────────────────────────────
 
@@ -377,12 +386,53 @@ export function SettingsPage({ isOpen, onClose }: SettingsPageProps) {
 
                 <Separator />
 
-                {/* Wallpaper */}
+                {/* Chat Background — Per-chat */}
                 <div className="space-y-3">
                   <label className="text-sm font-medium flex items-center gap-2">
-                    <ImageIcon className="w-4 h-4" />
+                    <Grid className="w-4 h-4" />
                     Фон чата
                   </label>
+                  <p className="text-xs text-muted-foreground">
+                    Настройте фон для каждого чата индивидуально через настройки чата
+                  </p>
+
+                  {/* Pattern preview grid */}
+                  <div className="grid grid-cols-3 gap-2">
+                    {BG_PATTERNS.map((pattern) => (
+                      <button
+                        key={pattern.value}
+                        onClick={() => {
+                          // Apply to current global wallpaper for preview
+                          if (pattern.value === "none") {
+                            handleRemoveWallpaper();
+                          } else {
+                            setWallpaper("");
+                            localStorage.setItem("jimmix:bgPattern", pattern.value);
+                            document.documentElement.style.setProperty("--chat-bg-pattern", pattern.value);
+                          }
+                        }}
+                        className={cn(
+                          "flex flex-col items-center gap-1.5 p-2 rounded-xl border-2 transition",
+                          "h-20",
+                          pattern.value !== "none" && pattern.cssClass
+                            ? cn(pattern.cssClass, "rounded-lg overflow-hidden")
+                            : "",
+                          (() => {
+                            const currentPattern = localStorage.getItem("jimmix:bgPattern") || "none";
+                            return currentPattern === pattern.value
+                              ? "border-primary bg-primary/5"
+                              : "border-border hover:border-muted-foreground/30";
+                          })()
+                        )}
+                      >
+                        <span className="text-xs font-medium">{pattern.label}</span>
+                      </button>
+                    ))}
+                  </div>
+
+                  <Separator />
+
+                  {/* Custom image upload */}
                   {wallpaper ? (
                     <div className="space-y-2">
                       <div

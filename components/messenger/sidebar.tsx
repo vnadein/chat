@@ -6,6 +6,7 @@ import {
   Search, ShieldCheck, MoreVertical,
   Circle, Wifi, WifiOff, Copy, Check, Link2,
   X, UserPlus, LogOut, Download, RefreshCw, Users, Settings, Inbox, UserX,
+  Pin, PinOff, Mail, Bookmark,
 } from "lucide-react";
 import { useMessenger } from "@/lib/messenger-store";
 import { peerManager } from "@/lib/peer";
@@ -17,6 +18,9 @@ import { AddPeerModal } from "./add-peer-modal";
 import { CreateGroupModal } from "./create-group-modal";
 import { ProfileSettingsModal } from "./profile-settings-modal";
 import { SettingsPage } from "./settings-page";
+import { PullToRefresh } from "./pull-to-refresh";
+import { ChatFolders } from "./chat-folders";
+import { hasSeenHint, markHintSeen } from "@/lib/hints";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -26,13 +30,37 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 
+// ── Shortcut Badge — shown once, then hidden forever ──────────────────────────
+
+function ShortcutBadge({ shortcut, hintId }: { shortcut: string; hintId: string }) {
+  const [visible, setVisible] = useState(() => !hasSeenHint(hintId));
+
+  useEffect(() => {
+    if (!visible) return;
+    // Mark as seen when badge is rendered
+    markHintSeen(hintId);
+    // Auto-hide after 5s
+    const timer = setTimeout(() => setVisible(false), 5000);
+    return () => clearTimeout(timer);
+  }, [visible, hintId]);
+
+  if (!visible) return null;
+
+  return (
+    <span className="absolute -top-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-[9px] font-bold text-primary-foreground shadow-sm animate-tour-tooltip-in">
+      {shortcut.charAt(0)}
+    </span>
+  );
+}
+
 interface SidebarProps {
   onSelectPeer: (peerId: string) => void;
   onSelectGroup: (groupId: string) => void;
   onOpenSearch?: () => void;
+  onOpenSavedMessages?: () => void;
 }
 
-export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarProps) {
+export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch, onOpenSavedMessages }: SidebarProps) {
   const {
     myId,
     myAlias,
@@ -57,6 +85,10 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
     refreshKnownPeers,
     unreadCounts,
     markChatRead,
+    markChatUnread,
+    togglePinChat,
+    isPinned,
+    isMuted,
   } = useMessenger();
 
   const [search, setSearch] = useState("");
@@ -67,11 +99,42 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
   const [showSettings, setShowSettings] = useState(false);
   const [contextMenu, setContextMenu] = useState<{ peerId: string; alias: string; position: { x: number; y: number } } | null>(null);
   const searchTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [savedMessagesCount, setSavedMessagesCount] = useState(0);
+  const [activeFolder, setActiveFolder] = useState<string>(() => {
+    if (typeof window !== "undefined") {
+      return localStorage.getItem("jimmix:activeFolder") || "all";
+    }
+    return "all";
+  });
+
+  // Persist active folder to localStorage
+  useEffect(() => {
+    localStorage.setItem("jimmix:activeFolder", activeFolder);
+  }, [activeFolder]);
+
+  // Handle folder change
+  const handleFolderChange = useCallback((folder: string) => {
+    setActiveFolder(folder);
+  }, []);
+
+  // Load saved messages count
+  useEffect(() => {
+    const loadCount = () => {
+      import("@/lib/history").then(({ getSavedMessagesCount }) => {
+        getSavedMessagesCount().then(setSavedMessagesCount);
+      });
+    };
+    loadCount();
+
+    const handler = () => loadCount();
+    window.addEventListener("jimmix:refresh-saved-count", handler);
+    return () => window.removeEventListener("jimmix:refresh-saved-count", handler);
+  }, []);
 
   // Merge live peers with known-peer history (offline contacts still appear)
   // Show ONLY contacts (users you've added)
   const mergedPeers = useMemo(() => {
-    const map = new Map<string, { peerId: string; alias: string; publicKeyRaw: string; online: boolean; lastSeen?: number }>();
+    const map = new Map<string, { peerId: string; alias: string; publicKeyRaw: string; online: boolean; lastSeen?: number; isPinned: boolean }>();
 
     // Add known peers (contacts you've added) - these are the ONLY peers shown
     for (const kp of knownPeers) {
@@ -85,6 +148,7 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
         publicKeyRaw: kp.publicKeyRaw,
         online: isConnected,
         lastSeen: kp.lastSeen,
+        isPinned: !!kp.isPinned,
       });
     }
 
@@ -106,15 +170,36 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
     return [...map.values()];
   }, [peers, knownPeers, connectionStates]);
 
-  // Split into online and offline
+  // Split into pinned, online, and offline
+  // Filter by active folder: "all" shows everything, "personal" shows only peers, "groups" hides peers
+  const personalPeers = useMemo(
+    () => activeFolder === "groups" ? [] : mergedPeers,
+    [mergedPeers, activeFolder]
+  );
+
+  const pinnedPeers = useMemo(
+    () => personalPeers.filter(p => p.isPinned).sort((a, b) => a.alias.localeCompare(b.alias)),
+    [personalPeers]
+  );
+
   const onlinePeers = useMemo(
-    () => mergedPeers.filter(p => p.online).sort((a, b) => a.alias.localeCompare(b.alias)),
-    [mergedPeers]
+    () => personalPeers.filter(p => p.online && !p.isPinned).sort((a, b) => a.alias.localeCompare(b.alias)),
+    [personalPeers]
   );
 
   const offlinePeers = useMemo(
-    () => mergedPeers.filter(p => !p.online).sort((a, b) => a.alias.localeCompare(b.alias)),
-    [mergedPeers]
+    () => personalPeers.filter(p => !p.online && !p.isPinned).sort((a, b) => a.alias.localeCompare(b.alias)),
+    [personalPeers]
+  );
+
+  const showGroups = activeFolder !== "personal";
+
+  const filteredPinned = useMemo(
+    () => pinnedPeers.filter(p =>
+      p.alias.toLowerCase().includes(search.toLowerCase()) ||
+      p.peerId.toLowerCase().includes(search.toLowerCase())
+    ),
+    [pinnedPeers, search]
   );
 
   const filteredOnline = useMemo(
@@ -165,6 +250,18 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
     }
     setContextMenu(null);
   }, [contextMenu, deleteContact]);
+
+  const handleTogglePin = useCallback(async () => {
+    if (!contextMenu) return;
+    await togglePinChat(contextMenu.peerId);
+    setContextMenu(null);
+  }, [contextMenu, togglePinChat]);
+
+  const handleMarkUnread = useCallback(() => {
+    if (!contextMenu) return;
+    markChatUnread(contextMenu.peerId);
+    setContextMenu(null);
+  }, [contextMenu, markChatUnread]);
 
   useEffect(() => {
     const handleClick = () => setContextMenu(null);
@@ -221,7 +318,10 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
               <Settings className="w-4 h-4 [&_svg]:text-muted-foreground group-hover:[&_svg]:text-accent-foreground" aria-hidden="true" />
               <span>Settings</span>
             </DropdownMenuItem>
-            <DropdownMenuItem onClick={() => setShowAddPeer(true)}>
+            <DropdownMenuItem
+              onClick={() => setShowAddPeer(true)}
+              data-tour-target="add-contact"
+            >
               <div className="flex items-center gap-2 flex-1">
                 <UserPlus className="w-4 h-4 [&_svg]:text-muted-foreground group-hover:[&_svg]:text-accent-foreground" aria-hidden="true" />
                 <span>Add Contact</span>
@@ -281,20 +381,63 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
           {onOpenSearch && (
             <button
               onClick={onOpenSearch}
-              className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-muted hover:bg-muted/80 transition text-muted-foreground hover:text-foreground shrink-0 flex items-center justify-center"
+              className="min-h-[44px] min-w-[44px] p-2 rounded-xl bg-muted hover:bg-muted/80 transition text-muted-foreground hover:text-foreground shrink-0 flex items-center justify-center gap-1.5 relative"
               aria-label="Open global search (Ctrl+K)"
               title="Search messages, files… (Ctrl+K)"
+              data-tour-target="search"
             >
               <Search className="w-4 h-4" aria-hidden="true" />
+              {/* ⌘K shortcut badge — shown once */}
+              <ShortcutBadge shortcut="⌘K" hintId="cmdk-badge" />
             </button>
           )}
         </div>
       </div>
 
+      {/* Saved Messages — always on top */}
+      {onOpenSavedMessages && (
+        <button
+          onClick={onOpenSavedMessages}
+          className={cn(
+            "w-full flex items-center gap-3 px-4 py-3 text-left transition border-b border-border",
+            "hover:bg-[var(--sidebar-hover)]"
+          )}
+        >
+          <div className="relative shrink-0">
+            <div className="w-9 h-9 rounded-full bg-primary/10 flex items-center justify-center">
+              <Bookmark className="w-4 h-4 text-primary" aria-hidden="true" />
+            </div>
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="text-sm font-medium text-foreground">Saved Messages</div>
+            <div className="text-xs text-muted-foreground truncate">
+              Your personal bookmarked messages
+            </div>
+          </div>
+          {savedMessagesCount > 0 && (
+            <span className="inline-flex items-center justify-center h-5 min-w-[20px] px-1.5 text-xs font-medium bg-primary/15 text-primary rounded-full">
+              {savedMessagesCount}
+            </span>
+          )}
+        </button>
+      )}
+
+      {/* Chat Folders / Tabs */}
+      <ChatFolders
+        activeFolder={activeFolder}
+        onFolderChange={handleFolderChange}
+      />
+
       {/* Peer list */}
-      <div className="flex-1 overflow-y-auto">
+      <PullToRefresh
+        onRefresh={async () => {
+          await refreshKnownPeers();
+        }}
+        className="flex-1"
+      >
+        <div role="list" aria-label="Contacts" data-tour-target="contact-list">
         {/* Groups section */}
-        {groups.length > 0 && (
+        {showGroups && groups.length > 0 && (
           <div className="mb-2">
             <div className="px-4 py-2 text-xs font-semibold text-muted-foreground uppercase tracking-wider sticky top-0 bg-sidebar-bg/95 backdrop-blur-sm">
               Groups — {groups.length}
@@ -351,7 +494,7 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
           </div>
         )}
 
-        {filteredOnline.length === 0 && filteredOffline.length === 0 && groups.length === 0 ? (
+        {filteredPinned.length === 0 && filteredOnline.length === 0 && filteredOffline.length === 0 && groups.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-4 px-6 py-10 text-center">
             <div className="w-14 h-14 rounded-full bg-primary/10 flex items-center justify-center">
               <UserPlus className="w-6 h-6 text-primary" strokeWidth={1.5} />
@@ -377,6 +520,39 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
           </div>
         ) : (
           <div className="pb-2" role="list" aria-label="Contacts">
+            {/* Pinned section */}
+            {filteredPinned.length > 0 && (
+              <div className="mb-4" role="group" aria-label="Pinned contacts">
+                <div className="px-4 py-2 text-xs font-semibold text-muted-foreground uppercase tracking-wider sticky top-0 bg-sidebar-bg/95 backdrop-blur-sm">
+                  Pinned — {filteredPinned.length}
+                </div>
+                {filteredPinned.map((peer) => {
+                  const last = getLastMessage(peer.peerId);
+                  const isActive = activePeerId === peer.peerId;
+                  const connState = connectionStates[peer.peerId];
+                  const isConnected = connState === "connected";
+                  const unread = unreadCounts[peer.peerId] ?? 0;
+
+                  return (
+                    <PeerItem
+                      key={peer.peerId}
+                      peer={peer}
+                      last={last}
+                      isActive={isActive}
+                      isConnected={isConnected}
+                      connState={connState}
+                      peerProfiles={peerProfiles}
+                      unreadCount={unread}
+                      isPinned={peer.isPinned}
+                      isMuted={isMuted(peer.peerId)}
+                      onClick={() => handleSelectPeer(peer.peerId)}
+                      onContextMenu={(e) => handleContextMenu(e, peer.peerId, peer.alias)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
             {/* Online section */}
             {filteredOnline.length > 0 && (
               <div className="mb-4" role="group" aria-label="Online contacts">
@@ -400,6 +576,7 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
                       connState={connState}
                       peerProfiles={peerProfiles}
                       unreadCount={unread}
+                      isMuted={isMuted(peer.peerId)}
                       onClick={() => handleSelectPeer(peer.peerId)}
                       onContextMenu={(e) => handleContextMenu(e, peer.peerId, peer.alias)}
                     />
@@ -431,6 +608,7 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
                       connState={connState}
                       peerProfiles={peerProfiles}
                       unreadCount={unread}
+                      isMuted={isMuted(peer.peerId)}
                       onClick={() => handleSelectPeer(peer.peerId)}
                       onContextMenu={(e) => handleContextMenu(e, peer.peerId, peer.alias)}
                     />
@@ -440,7 +618,8 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
             )}
           </div>
         )}
-      </div>
+        </div>
+      </PullToRefresh>
 
       {/* Footer */}
       <div className="px-4 py-2.5 border-t border-border flex items-center justify-between">
@@ -504,6 +683,23 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
           onClick={(e) => e.stopPropagation()}
         >
           <button
+            onClick={handleTogglePin}
+            className="min-h-[44px] w-full flex items-center gap-2 rounded-lg px-3 text-xs text-foreground hover:bg-muted transition text-left"
+          >
+            {isPinned(contextMenu.peerId)
+              ? <PinOff className="size-3.5 shrink-0" />
+              : <Pin className="size-3.5 shrink-0" />}
+            <span>{isPinned(contextMenu.peerId) ? "Unpin" : "Pin to top"}</span>
+          </button>
+          <button
+            onClick={handleMarkUnread}
+            className="min-h-[44px] w-full flex items-center gap-2 rounded-lg px-3 text-xs text-foreground hover:bg-muted transition text-left"
+          >
+            <Mail className="size-3.5 shrink-0" />
+            <span>Mark as unread</span>
+          </button>
+          <div className="h-px bg-border mx-2" />
+          <button
             onClick={handleDeleteContact}
             className="min-h-[44px] w-full flex items-center gap-2 rounded-lg px-3 text-xs text-destructive hover:bg-destructive/10 dark:hover:bg-destructive/20 hover:text-destructive transition text-left"
           >
@@ -519,7 +715,7 @@ export function Sidebar({ onSelectPeer, onSelectGroup, onOpenSearch }: SidebarPr
 // ── Peer Item Component ───────────────────────────────────────────────────────
 
 interface PeerItemProps {
-  peer: { peerId: string; alias: string; online: boolean; isTyping?: boolean; lastSeen?: number };
+  peer: { peerId: string; alias: string; online: boolean; isTyping?: boolean; lastSeen?: number; isPinned?: boolean };
   last: ReturnType<typeof useMessenger>["messages"][string][number] | null | undefined;
   isActive: boolean;
   isConnected: boolean;
@@ -529,9 +725,11 @@ interface PeerItemProps {
   onContextMenu?: (e: React.MouseEvent) => void;
   peerProfiles: Record<string, { avatar?: string; displayName?: string; updatedAt?: number }>;
   unreadCount?: number;
+  isPinned?: boolean;
+  isMuted?: boolean;
 }
 
-function PeerItem({ peer, last, isActive, isConnected, connState, isTyping, onClick, onContextMenu, peerProfiles, unreadCount }: PeerItemProps) {
+function PeerItem({ peer, last, isActive, isConnected, connState, isTyping, onClick, onContextMenu, peerProfiles, unreadCount, isPinned, isMuted }: PeerItemProps) {
   const isConnecting = connState === "connecting";
 
   return (
@@ -555,13 +753,28 @@ function PeerItem({ peer, last, isActive, isConnected, connState, isTyping, onCl
           size="sm"
         />
         {peer.online && (
-          <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[var(--online-dot)] border-2 border-[var(--sidebar-bg)]" />
+          <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-[var(--online-dot)] border-2 border-[var(--sidebar-bg)] animate-online-pulse" />
         )}
       </div>
       <div className="flex-1 min-w-0">
         <div className="flex items-center justify-between gap-1">
-          <span className="text-sm font-medium text-foreground truncate">{peerProfiles[peer.peerId]?.displayName || peer.alias}</span>
+          <span className="flex items-center gap-1 min-w-0">
+            {isPinned && <Pin className="w-3 h-3 text-primary shrink-0" aria-hidden="true" />}
+            <span className={cn(
+              "text-sm text-foreground truncate",
+              unreadCount && unreadCount > 0 ? "font-bold" : "font-medium"
+            )}>{peerProfiles[peer.peerId]?.displayName || peer.alias}</span>
+          </span>
           <div className="flex items-center gap-1 shrink-0">
+            {isMuted && (
+              <span className="text-muted-foreground" aria-label="Muted">
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-3.5 h-3.5">
+                  <path d="M11 5L6 9H2v6h4l5 4V5z"/>
+                  <line x1="23" y1="9" x2="17" y2="15"/>
+                  <line x1="17" y1="9" x2="23" y2="15"/>
+                </svg>
+              </span>
+            )}
             {unreadCount && unreadCount > 0 && (
               <span
                 className={cn(
@@ -603,7 +816,7 @@ function PeerItem({ peer, last, isActive, isConnected, connState, isTyping, onCl
           ) : peer.lastSeen ? (
             `Last seen ${formatLastSeen(peer.lastSeen)}`
           ) : (
-            "Offline"
+            "Не в сети"
           )}
         </div>
       </div>

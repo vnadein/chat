@@ -24,6 +24,7 @@ import {
 import { peerManager, type PeerInfo, type ChatMessage } from "@/lib/peer";
 import { useMessenger } from "@/lib/messenger-store";
 import { MessageBubble, VoiceMessageProvider } from "./message-bubble";
+import { SwipeableMessage } from "./swipeable-message";
 import { Avatar } from "./sidebar";
 import { cn } from "@/lib/utils";
 import { MessageContextMenu, type MessageActions } from "./message-context-menu";
@@ -35,6 +36,14 @@ import { PeerProfilePanel } from "./peer-profile";
 import { useTranslation } from "@/lib/i18n";
 import { parseMarkdown, escapeHtml } from "@/lib/utils-text";
 import { TypingIndicator } from "./typing-indicator";
+import { MarkdownToolbar } from "./markdown-toolbar";
+import { SmartReplyChips } from "./smart-reply-chips";
+import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip";
+import { markHintSeen } from "@/lib/hints";
+import { toast } from "sonner";
+import { Check, Copy, Trash2, Forward, Grid } from "lucide-react";
+import { getChatBg, getPatternClass, type ChatBgConfig } from "@/lib/chat-bg";
+import { ChatBgSettingsModal } from "./chat-bg-settings";
 
 interface ChatWindowProps {
   peerId: string;
@@ -60,6 +69,7 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
     unpinMessage,
     editMessage,
     deleteMessage,
+    loadHistory,
     acceptContact,
     declineContact,
     deleteContact,
@@ -67,6 +77,8 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
     addReaction,
     removeReaction,
     myAlias,
+    myId,
+    forwardMessage,
   } = useMessenger();
 
   const [text, setText] = useState("");
@@ -75,10 +87,18 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
   const [fileError, setFileError] = useState("");
   const [isConnecting, setIsConnecting] = useState(false);
   const [showAttach, setShowAttach] = useState(false);
+  const [showFileLimitHint, setShowFileLimitHint] = useState(() => {
+    if (typeof window === "undefined") return false;
+    const seen = localStorage.getItem("jimmix:hint:file-limit");
+    return !seen;
+  });
   const [showCall, setShowCall] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [showPollModal, setShowPollModal] = useState(false);
   const [polls, setPolls] = useState<Poll[]>([]);
+  // Forward modal state
+  const [showForwardModal, setShowForwardModal] = useState(false);
+  const [forwardingMessageId, setForwardingMessageId] = useState<string | null>(null);
   // Context menu state
   const [contextMenu, setContextMenu] = useState<{
     messageId: string | null;
@@ -99,6 +119,11 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
     fromMe: boolean;
     type: "text" | "file" | "sticker" | "poll" | "location";
   } | null>(null);
+  // Inline editing state
+  const [editingMessageId, setEditingMessageId] = useState<string | null>(null);
+  // Selection mode state
+  const [isSelectionMode, setIsSelectionMode] = useState(false);
+  const [selectedMessageIds, setSelectedMessageIds] = useState<Set<string>>(new Set());
   // Self-destruct timer
   const [selfDestructSeconds, setSelfDestructSeconds] = useState<number | null>(null);
   const [showDestructMenu, setShowDestructMenu] = useState(false);
@@ -108,18 +133,36 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
   const [isRecordingUi, setIsRecordingUi] = useState(false);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const audioChunksRef = useRef<Blob[]>([]);
+  // Chat background state
+  const [chatBg, setChatBg] = useState<ChatBgConfig | null>(null);
+  const [showBgSettings, setShowBgSettings] = useState(false);
   const recordingTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+
+  // Smart reply chips — throttle
+  const [lastSentTimestamp, setLastSentTimestamp] = useState<number | undefined>(undefined);
+
+  // Undo delete message
+  const deletedMessageRef = useRef<{ peerId: string; message: ChatMessage } | null>(null);
+  const undoTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const messagesContainerRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+
+  // Load chat background
+  useEffect(() => {
+    if (peerId) {
+      getChatBg(peerId).then(setChatBg);
+    }
+  }, [peerId]);
 
   // Find peer in online list first, then in known peers
   const onlinePeer = peers.find((p) => p.peerId === peerId);
   const knownPeer = knownPeers.find((kp) => kp.peerId === peerId);
-  
+
   // Construct peer info from available sources
   const peer: PeerInfo | undefined = onlinePeer ?? (knownPeer ? {
     peerId: knownPeer.peerId,
@@ -128,12 +171,32 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
     online: false,
     lastSeen: knownPeer.lastSeen,
   } : undefined);
-  
+
   const peerMessages = messages[peerId] ?? [];
   const connState = connectionStates[peerId];
   const isConnected = connState === "connected";
   const hasPendingContact = peerMessages.some(m => m.isPending && !m.fromMe);
   const pendingContactInfo = peerMessages.find(m => m.isPending && !m.fromMe)?.pendingContactRequest;
+
+  // Track last message count for animation
+  const lastMessageCountRef = useRef<number>(0);
+  const [animateMessageIds, setAnimateMessageIds] = useState<Set<string>>(new Set());
+
+  // Detect new messages and animate them
+  useEffect(() => {
+    const currentCount = peerMessages.length;
+    if (currentCount > lastMessageCountRef.current) {
+      // New messages appeared — get the most recent ones that are fromMe
+      const newMessages = peerMessages.slice(lastMessageCountRef.current);
+      const sentIds = new Set(newMessages.filter(m => m.fromMe).map(m => m.id));
+      if (sentIds.size > 0) {
+        setAnimateMessageIds(sentIds);
+        // Clear animation after animation completes
+        setTimeout(() => setAnimateMessageIds(new Set()), 500);
+      }
+    }
+    lastMessageCountRef.current = currentCount;
+  }, [peerMessages]);
 
   // Scroll to bottom when messages change or when peer is selected
   useEffect(() => {
@@ -145,6 +208,38 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
     }, 50);
     return () => clearTimeout(timer);
   }, [peerMessages.length, peerId]);
+
+  // Handle hash-based message linking (#msg-{messageId})
+  useEffect(() => {
+    const handleHashChange = () => {
+      const hash = window.location.hash;
+      if (hash.startsWith('#msg-')) {
+        const messageId = hash.slice(5); // Remove '#msg-'
+        const timer = setTimeout(() => {
+          const element = document.getElementById(`msg-${messageId}`);
+          if (element) {
+            element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            // Add highlight animation with pulse effect
+            element.classList.add('message-highlighted');
+            setTimeout(() => element.classList.remove('message-highlighted'), 3000);
+          }
+        }, 100);
+        return () => clearTimeout(timer);
+      }
+    };
+
+    // Handle initial hash on mount
+    handleHashChange();
+
+    // Listen for hash changes
+    window.addEventListener('hashchange', handleHashChange);
+    return () => {
+      window.removeEventListener('hashchange', handleHashChange);
+      // Clean up any remaining highlight when component unmounts
+      const highlighted = document.querySelector('.message-highlighted');
+      if (highlighted) highlighted.classList.remove('message-highlighted');
+    };
+  }, [peerId, peerMessages.length]);
 
   // Send read receipt when viewing chat
   useEffect(() => {
@@ -186,6 +281,7 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
     const trimmed = text.trim();
     if (!trimmed || !isConnected || sending) return;
     setSending(true);
+    setLastSentTimestamp(Date.now());
     setText("");
     peerManager.sendTyping(peerId, false);
     const replyContent = replyTo ? (() => {
@@ -211,6 +307,104 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
     setReplyTo(null);
     setSending(false);
   }, [filePreview, isConnected, sendFile, peerId, replyTo, peerMessages]);
+
+  const retryFailedMessage = useCallback(async (messageId: string) => {
+    const failedMsg = peerMessages.find(m => m.id === messageId);
+    if (!failedMsg || failedMsg.status !== "failed") return;
+
+    // Update status to "sent" optimistically
+    const optimisticUpdate = { ...failedMsg, status: "sent" as const };
+    // We'll update via addMessage after resend
+
+    if (failedMsg.type === "text") {
+      const replyContent = failedMsg.replyTo ? {
+        content: failedMsg.replyTo.content,
+        fromMe: failedMsg.replyTo.fromMe,
+        type: failedMsg.replyTo.type,
+        fileName: failedMsg.replyTo.fileName,
+        fileDataUrl: failedMsg.replyTo.fileDataUrl,
+      } : undefined;
+      await sendText(peerId, failedMsg.content, failedMsg.replyTo?.messageId, replyContent, failedMsg.expiresAt);
+    } else if (failedMsg.type === "file" && failedMsg.fileDataUrl) {
+      // Convert data URL back to File for retry
+      try {
+        const response = await fetch(failedMsg.fileDataUrl);
+        const blob = await response.blob();
+        const file = new File([blob], failedMsg.fileName || "file", { type: failedMsg.fileMimeType || "application/octet-stream" });
+        const replyContent = failedMsg.replyTo ? {
+          content: failedMsg.replyTo.content,
+          fromMe: failedMsg.replyTo.fromMe,
+          type: failedMsg.replyTo.type,
+          fileName: failedMsg.replyTo.fileName,
+          fileDataUrl: failedMsg.replyTo.fileDataUrl,
+        } : undefined;
+        await sendFile(peerId, file, failedMsg.replyTo?.messageId, replyContent);
+      } catch (err) {
+        logger.error("chat-window", "Failed to retry file send:", err);
+      }
+    }
+  }, [peerMessages, sendText, sendFile, peerId]);
+
+  // ── Undo delete message ─────────────────────────────────────────────────────
+
+  const handleUndoDelete = useCallback(() => {
+    const deleted = deletedMessageRef.current;
+    if (!deleted || deleted.peerId !== peerId) return;
+
+    const { message } = deleted;
+
+    // Restore message in IndexedDB
+    import("@/lib/history").then(({ saveMessage }) => {
+      saveMessage({
+        id: message.id,
+        peerId: message.peerId,
+        fromMe: message.fromMe,
+        content: message.content,
+        type: message.type,
+        timestamp: message.timestamp,
+        status: message.status === "failed" ? "sent" : message.status,
+        fileName: message.fileName,
+        fileSize: message.fileSize,
+        fileMimeType: message.fileMimeType,
+        fileDataUrl: message.fileDataUrl,
+        isEdited: message.isEdited,
+        editedAt: message.editedAt,
+        isDeleted: false,
+        deletedAt: undefined,
+        replyTo: message.replyTo,
+      }).then(() => {
+        // Reload history to reflect restored message
+        loadHistory(peerId);
+      });
+    });
+
+    // Clear ref and timer
+    deletedMessageRef.current = null;
+    if (undoTimerRef.current) {
+      clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = null;
+    }
+
+    toast.success("Message restored");
+  }, [peerId, loadHistory]);
+
+  // ── Smart reply chips send ──────────────────────────────────────────────────
+
+  const handleSmartReplySend = useCallback(async (text: string) => {
+    if (!isConnected || sending) return;
+    setSending(true);
+    setLastSentTimestamp(Date.now());
+
+    const replyContent = replyTo ? (() => {
+      const msg = peerMessages.find(m => m.id === replyTo.messageId);
+      return msg ? { content: msg.content, fromMe: msg.fromMe, type: msg.type, fileName: msg.fileName, fileDataUrl: msg.fileDataUrl } : undefined;
+    })() : undefined;
+
+    await sendText(peerId, text, replyTo?.messageId, replyContent, selfDestructSeconds ? Date.now() + selfDestructSeconds * 1000 : undefined);
+    setReplyTo(null);
+    setSending(false);
+    textareaRef.current?.focus();
+  }, [isConnected, sending, sendText, peerId, replyTo, peerMessages, selfDestructSeconds]);
 
   const handleFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
     const f = e.target.files?.[0];
@@ -274,11 +468,9 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
       }
     },
     onEdit: () => {
-      if (contextMenu.messageId && contextMenu.message?.content) {
-        const newContent = prompt("Edit message:", contextMenu.message.content);
-        if (newContent && newContent !== contextMenu.message.content) {
-          editMessage(peerId, contextMenu.messageId, newContent);
-        }
+      if (contextMenu.messageId && contextMenu.message?.fromMe && contextMenu.message?.type === "text") {
+        setEditingMessageId(contextMenu.messageId);
+        closeContextMenu();
       }
     },
     onDelete: () => {
@@ -286,14 +478,36 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
         // For deleted messages, just remove from local view
         if (contextMenu.message?.isDeleted) {
           // Dispatch custom event to remove from store
-          window.dispatchEvent(new CustomEvent('remove-message', { 
-            detail: { peerId, messageId: contextMenu.messageId } 
+          window.dispatchEvent(new CustomEvent('remove-message', {
+            detail: { peerId, messageId: contextMenu.messageId }
           }));
         } else {
-          // For normal messages, delete for everyone
-          if (confirm("Delete this message for everyone?")) {
-            deleteMessage(peerId, contextMenu.messageId);
+          // For normal messages, delete for everyone with undo
+          const msg = peerMessages.find(m => m.id === contextMenu.messageId);
+          if (!msg) return;
+
+          // Store the deleted message for potential undo
+          deletedMessageRef.current = { peerId, message: msg };
+
+          // Clear any existing undo timer
+          if (undoTimerRef.current) {
+            clearTimeout(undoTimerRef.current);
           }
+
+          // Delete the message
+          deleteMessage(peerId, contextMenu.messageId);
+
+          // Show undo toast
+          toast("Message deleted", {
+            description: msg.content.slice(0, 80) + (msg.content.length > 80 ? "…" : ""),
+            duration: 3000,
+            action: {
+              label: "Undo",
+              onClick: () => {
+                handleUndoDelete();
+              },
+            },
+          });
         }
       }
     },
@@ -310,6 +524,22 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
     onCopy: () => {
       // Copy handled in component
     },
+    onCopyLink: () => {
+      if (contextMenu.messageId) {
+        const url = `${window.location.origin}${window.location.pathname}#msg-${contextMenu.messageId}`;
+        navigator.clipboard.writeText(url).then(() => {
+          toast("Link copied to clipboard");
+        }).catch(() => {
+          toast.error("Failed to copy link");
+        });
+      }
+    },
+    onForward: () => {
+      if (contextMenu.messageId) {
+        setForwardingMessageId(contextMenu.messageId);
+        setShowForwardModal(true);
+      }
+    },
     onDeleteContact: async () => {
       const peer = peers.find(p => p.peerId === peerId) || knownPeers.find(kp => kp.peerId === peerId);
       const alias = peer ? ('alias' in peer ? peer.alias : peer.username) : peerId;
@@ -318,11 +548,127 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
         if (onBack) onBack();
       }
     },
+    onSave: async () => {
+      if (!contextMenu.messageId) return;
+      const msg = peerMessages.find(m => m.id === contextMenu.messageId);
+      if (!msg) return;
+
+      const { saveSavedMessage } = await import("@/lib/history");
+      const onlinePeer = peers.find(p => p.peerId === peerId);
+      const knownPeer = knownPeers.find(kp => kp.peerId === peerId);
+      const originalAlias = ('alias' in (onlinePeer || {}) ? (onlinePeer as any)?.alias : undefined)
+        || ('username' in (knownPeer || {}) ? (knownPeer as any)?.username : undefined)
+        || peerId;
+
+      const savedMsg = {
+        id: msg.id,
+        fromMe: msg.fromMe,
+        content: msg.content,
+        type: msg.type,
+        fileName: msg.fileName,
+        fileSize: msg.fileSize,
+        fileMimeType: msg.fileMimeType,
+        fileDataUrl: msg.fileDataUrl,
+        timestamp: msg.timestamp,
+        status: (msg.status === "failed" ? "sent" : msg.status) as "sent" | "delivered" | "read",
+        isEdited: msg.isEdited,
+        editedAt: msg.editedAt,
+        replyTo: msg.replyTo,
+        reactions: msg.reactions,
+        forwardedFrom: msg.forwardedFrom,
+        originalPeerId: peerId,
+        originalFromAlias: originalAlias,
+        savedAt: Date.now(),
+      };
+
+      await saveSavedMessage(savedMsg);
+      toast("Message saved", { description: "Added to Saved Messages" });
+
+      // Refresh saved messages count in sidebar
+      window.dispatchEvent(new CustomEvent("jimmix:refresh-saved-count"));
+    },
   };
 
   const closeContextMenu = useCallback(() => {
     setContextMenu({ messageId: null, position: null, message: null });
   }, []);
+
+  // ── Inline Edit Save ────────────────────────────────────────────────────────
+
+  const handleEditSave = useCallback((newContent: string) => {
+    if (editingMessageId) {
+      editMessage(peerId, editingMessageId, newContent);
+      setEditingMessageId(null);
+    }
+  }, [editingMessageId, editMessage, peerId]);
+
+  const handleEditCancel = useCallback(() => {
+    setEditingMessageId(null);
+  }, []);
+
+  // ── Selection Mode ──────────────────────────────────────────────────────────
+
+  const enterSelectionMode = useCallback(() => {
+    setIsSelectionMode(true);
+    setSelectedMessageIds(new Set());
+  }, []);
+
+  const exitSelectionMode = useCallback(() => {
+    setIsSelectionMode(false);
+    setSelectedMessageIds(new Set());
+  }, []);
+
+  const toggleMessageSelection = useCallback((messageId: string) => {
+    setSelectedMessageIds(prev => {
+      const next = new Set(prev);
+      if (next.has(messageId)) {
+        next.delete(messageId);
+      } else {
+        next.add(messageId);
+      }
+      return next;
+    });
+  }, []);
+
+  const handleBulkDelete = useCallback(() => {
+    if (selectedMessageIds.size === 0) return;
+    for (const id of selectedMessageIds) {
+      deleteMessage(peerId, id);
+    }
+    toast(`Deleted ${selectedMessageIds.size} message${selectedMessageIds.size > 1 ? 's' : ''}`);
+    exitSelectionMode();
+  }, [selectedMessageIds, deleteMessage, peerId, exitSelectionMode]);
+
+  const handleBulkCopy = useCallback(async () => {
+    const selectedMessages = peerMessages.filter(m => selectedMessageIds.has(m.id) && m.type === "text");
+    const text = selectedMessages.map(m => m.content).join("\n\n");
+    if (text) {
+      await navigator.clipboard.writeText(text);
+      toast("Copied to clipboard");
+    }
+    exitSelectionMode();
+  }, [selectedMessageIds, peerMessages, exitSelectionMode]);
+
+  const handleBulkForward = useCallback(() => {
+    if (selectedMessageIds.size === 0) return;
+    // For bulk forward, we'll forward the first selected message
+    // TODO: implement bulk forward in ForwardModal
+    const firstId = Array.from(selectedMessageIds)[0];
+    setForwardingMessageId(firstId);
+    setShowForwardModal(true);
+    exitSelectionMode();
+  }, [selectedMessageIds, exitSelectionMode]);
+
+  // Handle click outside to exit selection mode
+  const handleMessagesContainerClick = useCallback((e: React.MouseEvent) => {
+    if (isSelectionMode) {
+      const target = e.target as HTMLElement;
+      // Only exit if clicking on the container itself (not on messages)
+      if (target === e.currentTarget) {
+        exitSelectionMode();
+      }
+    }
+  }, [isSelectionMode, exitSelectionMode]);
 
   // ── Voice recording ─────────────────────────────────────────────────────────
 
@@ -405,7 +751,19 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
   }
 
   return (
-    <div className="flex flex-col h-full bg-chat-bg animate-page-fade">
+    <div className="flex flex-col h-full animate-page-fade relative overflow-hidden">
+      {/* Chat background layer */}
+      <div
+        className={cn(
+          "absolute inset-0 bg-chat-bg transition-all duration-300",
+          chatBg?.customImage && "bg-cover bg-center",
+          chatBg?.pattern && chatBg.pattern !== "none" && getPatternClass(chatBg.pattern)
+        )}
+        style={chatBg?.customImage ? { backgroundImage: `url(${chatBg.customImage})` } : undefined}
+        aria-hidden="true"
+      />
+      {/* Content layer */}
+      <div className="relative z-10 flex flex-col h-full">
       {/* Top bar */}
       <header className="flex items-center gap-3 px-4 py-2.5 bg-topbar-bg text-topbar-fg border-b border-border shadow-sm z-10">
         {onBack && (
@@ -455,22 +813,40 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
               <span className="text-xs font-medium text-destructive">Recording</span>
             </div>
           )}
-          <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-topbar-fg/10">
+          <div className="flex items-center gap-1 px-2 py-1 rounded-lg bg-topbar-fg/10" data-tour-target="e2ee-badge">
             <Lock className="w-3 h-3" />
             <span className="text-xs font-medium">E2EE</span>
           </div>
+          {/* Background settings button */}
+          <button
+            onClick={() => setShowBgSettings(true)}
+            className="min-h-[44px] min-w-[44px] p-1.5 rounded-lg hover:bg-topbar-fg/10 transition flex items-center justify-center"
+            title="Chat background"
+            aria-label="Change chat background"
+          >
+            <Grid className="w-4 h-4 text-topbar-fg/80" />
+          </button>
           {/* Self-destruct timer */}
           <div className="relative">
-            <button
-              onClick={() => setShowDestructMenu(!showDestructMenu)}
-              className={cn(
-                "min-h-[44px] min-w-[44px] p-1.5 rounded-lg transition flex items-center justify-center",
-                selfDestructSeconds ? "bg-amber-500/20" : "hover:bg-topbar-fg/10"
-              )}
-              title={selfDestructSeconds ? `Self-destruct: ${selfDestructSeconds}s` : "Self-destruct timer"}
-            >
-              <Timer className={cn("w-4 h-4", selfDestructSeconds ? "text-amber-400" : "text-topbar-fg/80")} />
-            </button>
+            <TooltipProvider delayDuration={400}>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <button
+                    onClick={() => setShowDestructMenu(!showDestructMenu)}
+                    className={cn(
+                      "min-h-[44px] min-w-[44px] p-1.5 rounded-lg transition flex items-center justify-center",
+                      selfDestructSeconds ? "bg-amber-500/20" : "hover:bg-topbar-fg/10"
+                    )}
+                    title={selfDestructSeconds ? `Self-destruct: ${selfDestructSeconds}s` : "Self-destruct timer"}
+                  >
+                    <Timer className={cn("w-4 h-4", selfDestructSeconds ? "text-amber-400" : "text-topbar-fg/80")} />
+                  </button>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-[220px] text-center">
+                  Messages auto-delete after being read
+                </TooltipContent>
+              </Tooltip>
+            </TooltipProvider>
             {showDestructMenu && (
               <div className="absolute right-0 top-full mt-2 bg-popover border border-border rounded-xl shadow-lg overflow-y-auto p-1.5 z-20 min-w-[224px]">
                 <button
@@ -560,8 +936,60 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
         </div>
       )}
 
+      {/* Bulk Actions Bar (Selection Mode) */}
+      {isSelectionMode && (
+        <div className="bg-blue-500 dark:bg-blue-600 text-white px-4 py-2.5 flex items-center gap-3 border-b border-blue-600 dark:border-blue-700 shadow-md">
+          <button
+            onClick={exitSelectionMode}
+            className="min-h-[44px] min-w-[44px] p-2 rounded-lg hover:bg-white/10 transition flex items-center justify-center shrink-0"
+            aria-label="Cancel selection"
+          >
+            <X className="w-5 h-5" />
+          </button>
+          <span className="text-sm font-medium flex-1">
+            {selectedMessageIds.size} selected
+          </span>
+          <div className="flex items-center gap-1">
+            <button
+              onClick={handleBulkCopy}
+              disabled={selectedMessageIds.size === 0}
+              className="min-h-[44px] min-w-[44px] p-2 rounded-lg hover:bg-white/10 transition flex flex-col items-center justify-center gap-0.5 disabled:opacity-50"
+              aria-label="Copy selected"
+            >
+              <Copy className="w-4 h-4" />
+              <span className="text-xxs">Copy</span>
+            </button>
+            <button
+              onClick={handleBulkForward}
+              disabled={selectedMessageIds.size === 0}
+              className="min-h-[44px] min-w-[44px] p-2 rounded-lg hover:bg-white/10 transition flex flex-col items-center justify-center gap-0.5 disabled:opacity-50"
+              aria-label="Forward selected"
+            >
+              <Forward className="w-4 h-4" />
+              <span className="text-xxs">Forward</span>
+            </button>
+            <button
+              onClick={handleBulkDelete}
+              disabled={selectedMessageIds.size === 0}
+              className="min-h-[44px] min-w-[44px] p-2 rounded-lg hover:bg-white/10 transition flex flex-col items-center justify-center gap-0.5 disabled:opacity-50"
+              aria-label="Delete selected"
+            >
+              <Trash2 className="w-4 h-4" />
+              <span className="text-xxs">Delete</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Messages */}
-      <div ref={messagesContainerRef} className="flex-1 overflow-y-auto px-4 py-4 space-y-1" role="log" aria-label="Messages" aria-live="polite">
+      <div
+        ref={messagesContainerRef}
+        className="flex-1 overflow-y-auto px-4 py-4 space-y-1"
+        role="log"
+        aria-label="Messages"
+        aria-live="polite"
+        onClick={handleMessagesContainerClick}
+      >
         {/* Accept/Decline banner for pending contact requests */}
         {hasPendingContact && pendingContactInfo && (
           <div className="mb-4 p-4 bg-primary/5 border border-primary/20 rounded-xl text-center">
@@ -619,17 +1047,41 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
                       m.type === "file" && (m.fileMimeType ?? "").startsWith("audio/")
                     );
 
+                    const handleSwipeReply = () => {
+                      setReplyTo({
+                        messageId: msg.id,
+                        content: msg.content,
+                        fromMe: msg.fromMe,
+                        type: msg.type,
+                      });
+                      setTimeout(() => textareaRef.current?.focus(), 50);
+                    };
+
                     return (
-                      <MessageBubble
+                      <SwipeableMessage
                         key={msg.id}
-                        message={msg}
-                        peerAlias={peerProfiles[peerId]?.displayName || peer.alias}
-                        nextVoiceMessageId={nextVoiceMessage?.id ?? null}
-                        onContextMenu={(e) => handleContextMenu(e, msg.id, msg)}
-                        onAddReaction={(emoji) => addReaction(peerId, msg.id, emoji)}
-                        onRemoveReaction={() => removeReaction(peerId, msg.id)}
-                        myAlias={myAlias}
-                      />
+                        onReply={handleSwipeReply}
+                        alias={msg.fromMe ? (myAlias || "You") : (peerProfiles[peerId]?.displayName || peer.alias)}
+                      >
+                        <MessageBubble
+                          message={msg}
+                          peerAlias={peerProfiles[peerId]?.displayName || peer.alias}
+                          nextVoiceMessageId={nextVoiceMessage?.id ?? null}
+                          onContextMenu={(e) => handleContextMenu(e, msg.id, msg)}
+                          onAddReaction={(emoji) => addReaction(peerId, msg.id, emoji)}
+                          onRemoveReaction={() => removeReaction(peerId, msg.id)}
+                          onRetry={() => retryFailedMessage(msg.id)}
+                          myAlias={myAlias}
+                          animateMessage={animateMessageIds.has(msg.id)}
+                          onEdit={handleEditSave}
+                          isEditing={editingMessageId === msg.id}
+                          onCancelEdit={handleEditCancel}
+                          isSelected={selectedMessageIds.has(msg.id)}
+                          onToggleSelect={() => toggleMessageSelection(msg.id)}
+                          isSelectionMode={isSelectionMode}
+                          onLongPress={enterSelectionMode}
+                        />
+                      </SwipeableMessage>
                     );
                   })}
                 </div>
@@ -704,6 +1156,14 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
 
       {/* Input bar */}
       <div className="px-3 py-3 bg-sidebar-bg border-t border-border">
+        {/* Smart reply chips */}
+        <div className="px-1 mb-1">
+          <SmartReplyChips
+            onSelect={handleSmartReplySend}
+            lastSentTimestamp={lastSentTimestamp}
+          />
+        </div>
+
         {/* Reply preview */}
         {replyTo && (
           <div className="flex items-center gap-2 px-3 py-2 mb-2 bg-muted/50 rounded-xl border border-border">
@@ -756,6 +1216,22 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
                   <BarChart3 className="size-3.5 text-muted-foreground shrink-0" />
                   <span className="flex-1 text-left">Create Poll</span>
                 </button>
+                {/* File size limit hint — shown once */}
+                {showFileLimitHint && (
+                  <div className="mx-1.5 mt-1 px-2.5 py-2 rounded-lg bg-muted/80 border border-border text-xs text-muted-foreground animate-tour-tooltip-in">
+                    <span className="font-medium text-foreground">📎 Max file size:</span> 50 MB per file
+                    <button
+                      onClick={() => {
+                        setShowFileLimitHint(false);
+                        markHintSeen("file-limit");
+                      }}
+                      className="ml-2 text-muted-foreground hover:text-foreground transition"
+                      aria-label="Dismiss hint"
+                    >
+                      ×
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>
@@ -771,7 +1247,8 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
           {/* TODO: integrate with peerManager typing events */}
 
           {/* Text input */}
-          <div className="flex-1 bg-muted rounded-2xl px-3 py-2 flex items-end gap-2">
+          <div className="flex-1 bg-muted rounded-2xl flex flex-col">
+            <MarkdownToolbar textareaRef={textareaRef} />
             <textarea
               ref={textareaRef}
               value={text}
@@ -791,7 +1268,7 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
               placeholder={isConnected ? "Message…" : "Connect to start chatting"}
               disabled={!isConnected || isRecordingUi}
               rows={1}
-              className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground resize-none focus:outline-none leading-relaxed max-h-28 disabled:opacity-50 whitespace-pre-wrap"
+              className="flex-1 bg-transparent text-sm text-foreground placeholder:text-muted-foreground resize-none focus:outline-none leading-relaxed max-h-28 disabled:opacity-50 whitespace-pre-wrap px-3 py-2 rounded-b-2xl"
               style={{ overflow: "hidden" }}
             />
           </div>
@@ -872,6 +1349,36 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
           inputRef.current?.focus();
         }}
       />
+
+      {/* Forward Modal */}
+      {showForwardModal && forwardingMessageId && (
+        <ForwardModal
+          peers={peers}
+          knownPeers={knownPeers}
+          currentPeerId={myId || ""}
+          onSelect={(targetPeerId) => {
+            forwardMessage(forwardingMessageId, targetPeerId);
+            setShowForwardModal(false);
+            setForwardingMessageId(null);
+          }}
+          onClose={() => {
+            setShowForwardModal(false);
+            setForwardingMessageId(null);
+          }}
+        />
+      )}
+
+      {/* Chat Background Settings Modal */}
+      {showBgSettings && peer && (
+        <ChatBgSettingsModal
+          chatId={peerId}
+          chatName={peer.alias}
+          isOpen={showBgSettings}
+          onClose={() => setShowBgSettings(false)}
+          onBgChange={() => getChatBg(peerId).then(setChatBg)}
+        />
+      )}
+    </div>
     </div>
   );
 }

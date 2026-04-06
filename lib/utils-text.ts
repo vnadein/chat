@@ -1,3 +1,6 @@
+import { format, isToday, isYesterday, isThisWeek } from "date-fns";
+import { ru } from "date-fns/locale";
+
 export function parseMarkdown(text: string): string {
   if (!text) return "";
   let result = escapeHtml(text);
@@ -10,6 +13,12 @@ export function parseMarkdown(text: string): string {
   result = result.replace(/_(.+?)_/g, '<em>$1</em>');
   result = result.replace(/~~(.+?)~~/g, '<del>$1</del>');
   result = result.replace(/\n/g, '<br/>');
+
+  // Linkify URLs — convert URLs to clickable links with target="_blank"
+  result = result.replace(
+    /(https?:\/\/[^\s<]+(?:\([^)]*\))*)/g,
+    '<a href="$1" target="_blank" rel="noopener noreferrer nofollow" class="md-link">$1</a>'
+  );
 
   return result;
 }
@@ -36,20 +45,18 @@ export function extractUrls(text: string): Array<{ url: string; display: string;
 
 export function formatLastSeen(timestamp: number): string {
   if (!timestamp) return "";
-  const now = Date.now();
-  const diff = now - timestamp;
-  const seconds = Math.floor(diff / 1000);
-  const minutes = Math.floor(seconds / 60);
-  const hours = Math.floor(minutes / 60);
-  const days = Math.floor(hours / 24);
-
-  if (seconds < 60) return "just now";
-  if (minutes < 60) return `${minutes}m ago`;
-  if (hours < 24) return `${hours}h ago`;
-  if (days < 7) return `${days}d ago`;
-
   const date = new Date(timestamp);
-  return date.toLocaleDateString();
+
+  if (isToday(date)) {
+    return `сегодня в ${format(date, "HH:mm", { locale: ru })}`;
+  }
+  if (isYesterday(date)) {
+    return `вчера в ${format(date, "HH:mm", { locale: ru })}`;
+  }
+  if (isThisWeek(date)) {
+    return `${format(date, "EEEE", { locale: ru })} в ${format(date, "HH:mm", { locale: ru })}`;
+  }
+  return format(date, "d MMMM yyyy", { locale: ru });
 }
 
 export function formatMessageTime(timestamp: number): string {
@@ -58,11 +65,10 @@ export function formatMessageTime(timestamp: number): string {
 }
 
 export function formatFileSize(bytes: number): string {
-  if (bytes === 0) return "0 B";
-  const k = 1024;
-  const sizes = ["B", "KB", "MB", "GB"];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 export function truncateText(text: string, maxLength: number): string {

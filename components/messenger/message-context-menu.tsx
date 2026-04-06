@@ -12,6 +12,8 @@ import {
   Forward,
   SmilePlus,
   UserX,
+  Bookmark,
+  Link,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useIsMobile, MOBILE_BREAKPOINT } from "@/hooks/use-mobile";
@@ -29,9 +31,11 @@ export interface MessageActions {
   onDelete?: () => void;
   onPin?: () => void;
   onCopy?: () => void;
+  onCopyLink?: () => void;
   onForward?: () => void;
   onReaction?: () => void;
   onDeleteContact?: () => void;
+  onSave?: () => void;
 }
 
 interface MessageContextMenuProps {
@@ -186,10 +190,20 @@ export function MessageContextMenu({
       onClick: () => { actions.onReaction?.(); onClose(); },
     },
     {
+      label: "Save",
+      icon: <Bookmark className="size-4" aria-hidden="true" />,
+      onClick: () => { actions.onSave?.(); onClose(); },
+    },
+    {
       label: "Copy",
       icon: localCopied ? <Check className="size-4 text-primary" aria-hidden="true" /> : <Copy className="size-4" aria-hidden="true" />,
       onClick: handleCopy,
       hidden: message.type !== "text",
+    },
+    {
+      label: "Copy Link",
+      icon: <Link className="size-4" aria-hidden="true" />,
+      onClick: () => { actions.onCopyLink?.(); onClose(); },
     },
     {
       label: message.isDeleted ? "Remove" : "Delete",
