@@ -11,7 +11,7 @@ import React, {
   useState,
   useCallback,
 } from "react";
-import { peerManager, type PeerInfo, type ChatMessage, type GroupInfo, type GroupMessage } from "./peer";
+import { peerManager, type PeerInfo, type ChatMessage, type GroupInfo, type GroupMessage, type SigningKeyPair } from "./peer";
 import { getMessages, getKnownPeers, saveKnownPeer, getGroups as getGroupsFromDB, getGroupMessages, updateMessage, deleteMessage as deleteMessageFromDB, clearAllDataForOwner, type KnownPeer } from "./history";
 import {
   loadStoredIdentity,
@@ -748,10 +748,10 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   // ── Internal: start session after identity resolved ───────────────────────
 
   const startSession = useCallback(
-    async (record: IdentityRecord, keyPair: KeyPair) => {
+    async (record: IdentityRecord, keyPair: KeyPair, signingKeyPair: SigningKeyPair) => {
       wireEvents();
       const displayAlias = formatUsername(record.username);
-      await peerManager.init(keyPair, record.username, record.peerId);
+      await peerManager.init(keyPair, signingKeyPair, record.username, record.peerId);
       setMyId(record.peerId);
       setMyAlias(displayAlias);
       setMyIdentity(record);
@@ -789,7 +789,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   const register = useCallback(
     async (username: string): Promise<string> => {
       const secretKey = generateSecretKey();
-      const { record, keyPair } = await registerIdentity(username, secretKey);
+      const { record, keyPair, signingKeyPair } = await registerIdentity(username, secretKey);
       // Initialize secure storage with secretKey as the derivation PIN
       await secureInit(secretKey);
       await secureSet("secretKey", secretKey);
@@ -797,8 +797,9 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
       // We set pendingUsername so Onboarding knows registration is in progress.
       // myIdentity is NOT set yet — it will be set in finalizeRegistration().
       setPendingUsername(username);
-      // Store keyPair in a ref for later session start
-      (peerManager as unknown as { _pendingKeyPair?: KeyPair })._pendingKeyPair = keyPair;
+      // Store keyPairs in a ref for later session start
+      (peerManager as unknown as { _pendingKeyPair?: KeyPair; _pendingSigningKeyPair?: SigningKeyPair })._pendingKeyPair = keyPair;
+      (peerManager as unknown as { _pendingKeyPair?: KeyPair; _pendingSigningKeyPair?: SigningKeyPair })._pendingSigningKeyPair = signingKeyPair;
       return secretKey;
     },
     []
@@ -807,12 +808,14 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
   const finalizeRegistration = useCallback(
     async () => {
       const keyPair = (peerManager as unknown as { _pendingKeyPair?: KeyPair })._pendingKeyPair;
-      if (!pendingUsername || !keyPair) return;
+      const signingKeyPair = (peerManager as unknown as { _pendingSigningKeyPair?: SigningKeyPair })._pendingSigningKeyPair;
+      if (!pendingUsername || !keyPair || !signingKeyPair) return;
       const stored = loadStoredIdentity();
       if (!stored || stored.username !== pendingUsername) return;
-      await startSession(stored, keyPair);
+      await startSession(stored, keyPair, signingKeyPair);
       setPendingUsername(null);
-      delete (peerManager as unknown as { _pendingKeyPair?: KeyPair })._pendingKeyPair;
+      delete (peerManager as unknown as { _pendingKeyPair?: KeyPair; _pendingSigningKeyPair?: SigningKeyPair })._pendingKeyPair;
+      delete (peerManager as unknown as { _pendingKeyPair?: KeyPair; _pendingSigningKeyPair?: SigningKeyPair })._pendingSigningKeyPair;
     },
     [startSession, pendingUsername]
   );
@@ -821,11 +824,11 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
 
   const login = useCallback(
     async (username: string, secretKey: string) => {
-      const { record, keyPair } = await loginIdentity(username, secretKey);
+      const { record, keyPair, signingKeyPair } = await loginIdentity(username, secretKey);
       // Initialize secure storage with secretKey as the derivation PIN
       await secureInit(secretKey);
       await secureSet("secretKey", secretKey);
-      await startSession(record, keyPair);
+      await startSession(record, keyPair, signingKeyPair);
     },
     [startSession]
   );
@@ -838,9 +841,9 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
       if (!stored) throw new Error("No stored identity found.");
       // Initialize secure storage with secretKey as the derivation PIN
       await secureInit(secretKey);
-      const { record, keyPair } = await loginIdentity(stored.username, secretKey);
+      const { record, keyPair, signingKeyPair } = await loginIdentity(stored.username, secretKey);
       await secureSet("secretKey", secretKey);
-      await startSession(record, keyPair);
+      await startSession(record, keyPair, signingKeyPair);
     },
     [startSession]
   );
@@ -849,8 +852,8 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
 
   const importBundle = useCallback(
     async (bundle: string, secretKey: string) => {
-      const { record, keyPair } = await importIdentityBundle(bundle, secretKey);
-      await startSession(record, keyPair);
+      const { record, keyPair, signingKeyPair } = await importIdentityBundle(bundle, secretKey);
+      await startSession(record, keyPair, signingKeyPair);
     },
     [startSession]
   );

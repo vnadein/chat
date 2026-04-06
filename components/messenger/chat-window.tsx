@@ -362,7 +362,7 @@ export function ChatWindow({ peerId, onBack }: ChatWindowProps) {
         content: message.content,
         type: message.type,
         timestamp: message.timestamp,
-        status: message.status === "failed" ? "sent" : message.status,
+        status: message.status === "failed" || message.status === "queued" ? "sent" : message.status,
         fileName: message.fileName,
         fileSize: message.fileSize,
         fileMimeType: message.fileMimeType,

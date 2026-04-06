@@ -10,22 +10,40 @@ export interface KeyPair {
   publicKeyRaw: string; // base64 exported SPKI
 }
 
-/** Generate a new ECDH key pair for this user session.
- *  The key pair supports both ECDH (key exchange) and ECDSA (signing)
- *  since both use the same P-256 curve. */
+export interface SigningKeyPair {
+  publicKey: CryptoKey;
+  privateKey: CryptoKey;
+  publicKeyRaw: string; // base64 exported SPKI
+}
+
+/** Generate a new ECDH key pair for key exchange (P-256).
+ *  Used ONLY for deriveKey/deriveBits — NOT for signing. */
 export async function generateKeyPair(): Promise<KeyPair> {
   const pair = await crypto.subtle.generateKey(
     { name: "ECDH", namedCurve: "P-256" },
     true,
-    ["deriveKey", "deriveBits", "sign", "verify"]  // ECDH + ECDSA on P-256
+    ["deriveKey", "deriveBits"]
   );
   const exported = await crypto.subtle.exportKey("spki", pair.publicKey);
   const publicKeyRaw = btoa(String.fromCharCode(...new Uint8Array(exported)));
   return { publicKey: pair.publicKey, privateKey: pair.privateKey, publicKeyRaw };
 }
 
-/** Import a peer's public key from base64 SPKI.
- *  Includes 'verify' usage for ECDSA signature verification. */
+/** Generate a new ECDSA key pair for digital signatures (P-256).
+ *  Used ONLY for sign/verify — NOT for key exchange. */
+export async function generateSigningKeyPair(): Promise<SigningKeyPair> {
+  const pair = await crypto.subtle.generateKey(
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign", "verify"]
+  );
+  const exported = await crypto.subtle.exportKey("spki", pair.publicKey);
+  const publicKeyRaw = btoa(String.fromCharCode(...new Uint8Array(exported)));
+  return { publicKey: pair.publicKey, privateKey: pair.privateKey, publicKeyRaw };
+}
+
+/** Import a peer's ECDH public key from base64 SPKI.
+ *  Used ONLY for key exchange (deriveKey). */
 export async function importPublicKey(base64: string): Promise<CryptoKey> {
   const binary = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
   return crypto.subtle.importKey(
@@ -33,7 +51,20 @@ export async function importPublicKey(base64: string): Promise<CryptoKey> {
     binary,
     { name: "ECDH", namedCurve: "P-256" },
     false,
-    ["verify"]  // ECDSA verification only
+    ["deriveKey"]
+  );
+}
+
+/** Import a peer's ECDSA public key from base64 SPKI.
+ *  Used ONLY for signature verification. */
+export async function importSigningPublicKey(base64: string): Promise<CryptoKey> {
+  const binary = Uint8Array.from(atob(base64), (c) => c.charCodeAt(0));
+  return crypto.subtle.importKey(
+    "spki",
+    binary,
+    { name: "ECDSA", namedCurve: "P-256" },
+    false,
+    ["verify"]
   );
 }
 

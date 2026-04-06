@@ -1,7 +1,7 @@
 import { WebSocket } from "ws"
 import { logger } from "../../../lib/logger"
 import { validateWsMessage } from "../../../lib/ws-validation"
-import { importPublicKey, verifyMessage } from "../../../lib/crypto"
+import { importSigningPublicKey, verifyMessage } from "../../../lib/crypto"
 import {
   addContact,
   getContacts,
@@ -64,10 +64,10 @@ export async function handleChallengeResponse(
 ): Promise<void> {
   const { peerId, alias, publicKey, challenge } = pending
 
-  // Step 1: Import the client's public key for ECDSA verification
+  // Step 1: Import the client's ECDSA public key for signature verification
   let pubKey: CryptoKey
   try {
-    pubKey = await importPublicKey(publicKey)
+    pubKey = await importSigningPublicKey(publicKey)
   } catch {
     logger.warn("server", `[signal] Auth failed for ${alias}: invalid public key format`)
     ws.close(1008, "Invalid public key")

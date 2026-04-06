@@ -1,9 +1,12 @@
 import { logger } from "./logger"
-import { generateId, encryptMessage, decryptMessage, encryptBinary, decryptBinary, importPublicKey, deriveSharedKey, encryptGroupKeyForMember, decryptGroupKeyForMember, exportPublicKeyRaw, signMessage, type KeyPair } from "./crypto"
+import { generateId, encryptMessage, decryptMessage, encryptBinary, decryptBinary, importPublicKey, importSigningPublicKey, deriveSharedKey, encryptGroupKeyForMember, decryptGroupKeyForMember, exportPublicKeyRaw, signMessage, type KeyPair, type SigningKeyPair } from "./crypto"
 import { saveMessage, getMessages, updateMessage, saveKnownPeer, getKnownPeers, saveGroup, getGroup, getGroups, saveGroupMessage, getGroupMessages, deleteGroupMessage, cleanupExpiredMessages, type StoredMessage } from "./history"
 import { markReceived, isAlreadyReceived, cleanupExpiredDedupEntries } from "./dedup-store"
 import { enqueueMessage, type QueuedMessage } from "./offline-queue"
 import { getRatchetState, saveRatchetState, shouldRotate, incrementMessageCount, createInitialRatchetState, deriveRotationPayload } from "./key-rotation"
+
+// Re-export crypto types for use in messenger-store
+export type { KeyPair, SigningKeyPair } from "./crypto"
 
 const SIGNAL_PORT = process.env.NEXT_PUBLIC_SIGNAL_PORT || "3001"
 const SIGNAL_PROTOCOL = typeof window !== "undefined" && window.location.protocol === "https:" ? "wss" : "ws"
@@ -104,6 +107,7 @@ export class PeerManager {
   private myId = ""
   private myAlias = ""
   private keyPair: KeyPair | null = null
+  private signingKeyPair: SigningKeyPair | null = null
   private connections = new Map<string, RTCPeerConnection>()
   private channels = new Map<string, RTCDataChannel>()
   private sharedKeys = new Map<string, CryptoKey>()
@@ -143,8 +147,9 @@ export class PeerManager {
   get signalConnected() { return this.signalState === "connected" }
   get myPublicKey() { return this.keyPair?.publicKeyRaw || "" }
 
-  async init(keyPair: KeyPair, username?: string, peerId?: string) {
+  async init(keyPair: KeyPair, signingKeyPair: SigningKeyPair, username?: string, peerId?: string) {
     this.keyPair = keyPair
+    this.signingKeyPair = signingKeyPair
     this.myId = peerId || keyPair.publicKeyRaw
     this.myAlias = (username || keyPair.publicKeyRaw).startsWith("@") ? (username || keyPair.publicKeyRaw) : `@${username || keyPair.publicKeyRaw}`
 
@@ -240,7 +245,8 @@ export class PeerManager {
         type: "join",
         peerId: this.myId,
         alias: this.myAlias,
-        publicKey: this.keyPair!.publicKeyRaw,
+        // Send ECDSA signing public key for challenge-response verification
+        publicKey: this.signingKeyPair!.publicKeyRaw,
       })
     }
 
@@ -267,7 +273,8 @@ export class PeerManager {
           const { nonce } = msg as { nonce: string }
           logger.info("peer", "Received challenge from server, signing...")
           try {
-            const signature = await signMessage(this.keyPair!.privateKey, nonce)
+            // Use ECDSA signing key, NOT ECDH key
+            const signature = await signMessage(this.signingKeyPair!.privateKey, nonce)
             this.send({ type: "challenge-response", signature })
             logger.info("peer", "Challenge response sent, awaiting authentication...")
           } catch (err) {

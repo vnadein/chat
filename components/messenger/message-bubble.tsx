@@ -168,7 +168,7 @@ interface MessageBubbleProps {
 }
 
 interface StatusIconProps {
-  status: ChatMessage["status"] | "failed";
+  status: ChatMessage["status"] | "failed" | "queued";
   onRetry?: () => void;
   animateStatus?: boolean;
 }

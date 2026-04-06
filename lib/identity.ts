@@ -17,7 +17,7 @@
  *   peerId is always re-derived from @username so it never changes.
  */
 
-import { generateKeyPair, type KeyPair } from "./crypto"
+import { generateKeyPair, generateSigningKeyPair, type KeyPair, type SigningKeyPair } from "./crypto"
 import { split, combine, shareToBase64, shareFromBase64, type Share } from "./shamir"
 
 // Re-export for external use
@@ -26,8 +26,10 @@ export { split, combine, shareToBase64, shareFromBase64, type Share }
 export interface IdentityRecord {
   username: string          // e.g. "alice" (without @)
   peerId: string            // hex SHA-256 of "@alice", first 16 chars
-  publicKeyRaw: string      // base64 SPKI — sent to signaling server
-  wrappedPrivateKey: string // base64, private key wrapped with AES-KW
+  publicKeyRaw: string      // base64 SPKI — ECDH public key for key exchange
+  signingPublicKeyRaw: string // base64 SPKI — ECDSA public key for signatures
+  wrappedPrivateKey: string // base64, ECDH private key wrapped with AES-GCM
+  wrappedSigningKey: string // base64, ECDSA private key wrapped with AES-GCM
   salt: string              // base64, 16-byte PBKDF2 salt
   avatar?: string           // base64 data URL of profile picture
   displayName?: string      // optional display name shown to contacts
@@ -127,28 +129,32 @@ async function unwrapPrivateKey(
 // ── Register ─────────────────────────────────────────────────────────────────
 
 /**
- * Create a new identity. Generates ECDH key pair, wraps it with secretKey.
- * Persists to localStorage.
+ * Create a new identity. Generates both ECDH (key exchange) and ECDSA (signing)
+ * key pairs, wraps both with secretKey. Persists to localStorage.
  */
 export async function registerIdentity(
   username: string,
   secretKey: string
-): Promise<{ record: IdentityRecord; keyPair: KeyPair }> {
+): Promise<{ record: IdentityRecord; keyPair: KeyPair; signingKeyPair: SigningKeyPair }> {
   const clean = username.toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9_]/g, "")
   if (!clean) throw new Error("Invalid username")
 
   const peerId = await derivepeerId(clean)
   const keyPair = await generateKeyPair()
+  const signingKeyPair = await generateSigningKeyPair()
 
   const salt = crypto.getRandomValues(new Uint8Array(16))
   const saltBase64 = btoa(String.fromCharCode(...salt))
   const wrappedPrivateKey = await wrapPrivateKey(keyPair.privateKey, secretKey, salt)
+  const wrappedSigningKey = await wrapPrivateKey(signingKeyPair.privateKey, secretKey, salt)
 
   const record: IdentityRecord = {
     username: clean,
     peerId,
     publicKeyRaw: keyPair.publicKeyRaw,
+    signingPublicKeyRaw: signingKeyPair.publicKeyRaw,
     wrappedPrivateKey,
+    wrappedSigningKey,
     salt: saltBase64,
   }
 
@@ -156,21 +162,20 @@ export async function registerIdentity(
     localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
   }
 
-  return { record, keyPair }
+  return { record, keyPair, signingKeyPair }
 }
 
 // ── Login ─────────────────────────────────────────────────────────────────────
 
 /**
  * Log in with @username + secretKey.
- * If a local record exists and username matches, unwrap from it.
- * Otherwise just re-derive peerId and reconstruct using stored wrapped key.
- * Throws if secretKey is wrong (AES-KW unwrap will fail).
+ * Unwraps both ECDH and ECDSA private keys from stored record.
+ * Throws if secretKey is wrong (AES-GCM decrypt will fail).
  */
 export async function loginIdentity(
   username: string,
   secretKey: string
-): Promise<{ record: IdentityRecord; keyPair: KeyPair }> {
+): Promise<{ record: IdentityRecord; keyPair: KeyPair; signingKeyPair: SigningKeyPair }> {
   const clean = username.toLowerCase().replace(/^@+/, "").replace(/[^a-z0-9_]/g, "")
   if (!clean) throw new Error("Invalid username")
 
@@ -179,14 +184,8 @@ export async function loginIdentity(
 
   let record: IdentityRecord
   if (stored && stored.username === clean) {
-    // same device — use stored record
     record = stored
   } else {
-    // different device — we need a stored record to have been imported
-    // In practice user must have the wrapped key from their original device,
-    // or they registered already (this scenario: they have the stored record
-    // from a previous login on this device).
-    // If nothing stored, we cannot log in without the wrapped key.
     throw new Error("No identity found for this username on this device. Register first or import your identity.")
   }
 
@@ -196,23 +195,47 @@ export async function loginIdentity(
 
   const salt = Uint8Array.from(atob(record.salt), (c) => c.charCodeAt(0))
   let privateKey: CryptoKey
+  let signingPrivateKey: CryptoKey
+
   try {
     privateKey = await unwrapPrivateKey(record.wrappedPrivateKey, secretKey, salt)
   } catch {
     throw new Error("Wrong secret key. Please try again.")
   }
 
-  // Re-import public key
-  const { importPublicKey } = await import("./crypto")
+  try {
+    // Handle migration: if wrappedSigningKey doesn't exist, generate new signing key
+    if (record.wrappedSigningKey) {
+      signingPrivateKey = await unwrapPrivateKey(record.wrappedSigningKey, secretKey, salt)
+    } else {
+      // Migration: old record without signing key — generate new one
+      const newSigning = await generateSigningKeyPair()
+      signingPrivateKey = newSigning.privateKey
+      // Update record with new signing key (NOT wrapped since we can't re-wrap without original)
+      record.signingPublicKeyRaw = newSigning.publicKeyRaw
+      // We need to wrap and store it
+      record.wrappedSigningKey = await wrapPrivateKey(signingPrivateKey, secretKey, salt)
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
+      }
+    }
+  } catch {
+    throw new Error("Wrong secret key. Please try again.")
+  }
+
+  // Re-import public keys
+  const { importPublicKey, importSigningPublicKey } = await import("./crypto")
   const publicKey = await importPublicKey(record.publicKeyRaw)
+  const signingPublicKey = await importSigningPublicKey(record.signingPublicKeyRaw)
   const keyPair: KeyPair = { publicKey, privateKey, publicKeyRaw: record.publicKeyRaw }
+  const signingKeyPair: SigningKeyPair = { publicKey: signingPublicKey, privateKey: signingPrivateKey, publicKeyRaw: record.signingPublicKeyRaw }
 
   // Persist (update) on this device
   if (typeof localStorage !== "undefined") {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
   }
 
-  return { record, keyPair }
+  return { record, keyPair, signingKeyPair }
 }
 
 // ── Cross-device: export / import identity bundle ─���──────────────────────────
@@ -233,7 +256,7 @@ export function exportIdentityBundle(record: IdentityRecord): string {
 export async function importIdentityBundle(
   bundle: string,
   secretKey: string
-): Promise<{ record: IdentityRecord; keyPair: KeyPair }> {
+): Promise<{ record: IdentityRecord; keyPair: KeyPair; signingKeyPair: SigningKeyPair }> {
   let record: IdentityRecord
   try {
     record = JSON.parse(atob(bundle)) as IdentityRecord
@@ -243,21 +266,38 @@ export async function importIdentityBundle(
 
   const salt = Uint8Array.from(atob(record.salt), (c) => c.charCodeAt(0))
   let privateKey: CryptoKey
+  let signingPrivateKey: CryptoKey
   try {
     privateKey = await unwrapPrivateKey(record.wrappedPrivateKey, secretKey, salt)
   } catch {
     throw new Error("Wrong secret key for this identity bundle.")
   }
 
-  const { importPublicKey } = await import("./crypto")
+  try {
+    if (record.wrappedSigningKey) {
+      signingPrivateKey = await unwrapPrivateKey(record.wrappedSigningKey, secretKey, salt)
+    } else {
+      // Migration: bundle without signing key — generate new one
+      const newSigning = await generateSigningKeyPair()
+      signingPrivateKey = newSigning.privateKey
+      record.signingPublicKeyRaw = newSigning.publicKeyRaw
+      record.wrappedSigningKey = await wrapPrivateKey(signingPrivateKey, secretKey, salt)
+    }
+  } catch {
+    throw new Error("Wrong secret key for signing bundle.")
+  }
+
+  const { importPublicKey, importSigningPublicKey } = await import("./crypto")
   const publicKey = await importPublicKey(record.publicKeyRaw)
+  const signingPublicKey = await importSigningPublicKey(record.signingPublicKeyRaw)
   const keyPair: KeyPair = { publicKey, privateKey, publicKeyRaw: record.publicKeyRaw }
+  const signingKeyPair: SigningKeyPair = { publicKey: signingPublicKey, privateKey: signingPrivateKey, publicKeyRaw: record.signingPublicKeyRaw }
 
   if (typeof localStorage !== "undefined") {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
   }
 
-  return { record, keyPair }
+  return { record, keyPair, signingKeyPair }
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
