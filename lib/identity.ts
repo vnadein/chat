@@ -244,8 +244,12 @@ export async function loginIdentity(
 
   // Re-import public keys
   const { importPublicKey, importSigningPublicKey } = await import("./crypto")
+  logger.info("identity", "loginIdentity: importing ECDH public key...")
   const publicKey = await importPublicKey(record.publicKeyRaw)
+  logger.info("identity", "loginIdentity: ECDH public key imported successfully")
+  logger.info("identity", `loginIdentity: importing ECDSA signing public key (signingPublicKeyRaw length=${record.signingPublicKeyRaw?.length || 0})...`)
   const signingPublicKey = await importSigningPublicKey(record.signingPublicKeyRaw)
+  logger.info("identity", "loginIdentity: ECDSA signing public key imported successfully")
   const keyPair: KeyPair = { publicKey, privateKey, publicKeyRaw: record.publicKeyRaw }
   const signingKeyPair: SigningKeyPair = { publicKey: signingPublicKey, privateKey: signingPrivateKey, publicKeyRaw: record.signingPublicKeyRaw }
 
