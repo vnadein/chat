@@ -182,15 +182,26 @@ async function migrateEcdhKeyPair(
 ): Promise<{ record: IdentityRecord; keyPair: KeyPair }> {
   logger.info("identity", "migrateEcdhKeyPair: generating new ECDH key pair...")
   const newKeyPair = await generateKeyPair()
+  logger.info("identity", `migrateEcdhKeyPair: new key generated, publicKeyRaw length=${newKeyPair.publicKeyRaw.length}, first 20 chars=${newKeyPair.publicKeyRaw.slice(0, 20)}`)
 
   // Wrap the new private key with the same secretKey + salt
   const newWrappedPrivateKey = await wrapPrivateKey(newKeyPair.privateKey, secretKey, salt)
+  logger.info("identity", `migrateEcdhKeyPair: new private key wrapped, wrapped length=${newWrappedPrivateKey.length}`)
 
   // Update the record
   record.publicKeyRaw = newKeyPair.publicKeyRaw
   record.wrappedPrivateKey = newWrappedPrivateKey
+  logger.info("identity", `migrateEcdhKeyPair: record updated, record.publicKeyRaw length=${record.publicKeyRaw.length}`)
+  
+  // Verify the new key is actually importable
+  try {
+    const { importPublicKey } = await import("./crypto")
+    const testKey = await importPublicKey(record.publicKeyRaw)
+    logger.info("identity", `migrateEcdhKeyPair: verification import succeeded, testKey extractable=${testKey.extractable}`)
+  } catch (verifyErr) {
+    logger.error("identity", `migrateEcdhKeyPair: verification import FAILED: ${verifyErr instanceof Error ? verifyErr.message : String(verifyErr)}`)
+  }
 
-  logger.info("identity", "migrateEcdhKeyPair: new ECDH key pair generated and wrapped")
   return { record, keyPair: newKeyPair }
 }
 
@@ -275,7 +286,7 @@ export async function loginIdentity(
     throw new Error("Wrong secret key. Please try again.")
   }
 
-  // Step 2: Unwrap or migrate ECDSA signing key
+  // Step 2: Unwrap or migrate ECDSA signing key (same logic as before)
   try {
     if (record.wrappedSigningKey) {
       logger.info("identity", "loginIdentity: Step 2 - unwrapping ECDSA signing key...")
@@ -298,40 +309,32 @@ export async function loginIdentity(
     logger.info("identity", "loginIdentity: Step 2 - ECDSA key migrated and saved")
   }
 
-  // Step 1.5: Check if the ECDH key is healthy (not from buggy old generateKeyPair)
-  const keyHealthy = await isEcdhKeyHealthy(privateKey)
-  if (!keyHealthy) {
-    logger.info("identity", "loginIdentity: ECDH key is from buggy old generation, migrating...")
-    const migrated = await migrateEcdhKeyPair(record, secretKey, salt)
-    record = migrated.record
-    privateKey = migrated.keyPair.privateKey
-    // Save migrated record immediately
-    if (typeof localStorage !== "undefined") {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
-    }
-    logger.info("identity", "loginIdentity: ECDH key migrated successfully")
+  // Derive public keys directly from the unwrapped private keys (guaranteed to match)
+  logger.info("identity", "loginIdentity: deriving ECDH public key from unwrapped private key...")
+  const privateKeyJwk = await crypto.subtle.exportKey("jwk", privateKey)
+  delete (privateKeyJwk as Record<string, unknown>).d
+  const { d: _, ...publicJwk } = privateKeyJwk
+  const publicKey = await crypto.subtle.importKey(
+    "jwk",
+    publicJwk as JsonWebKey,
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveKey"]
+  )
+  // Also update stored publicKeyRaw to the correct value
+  const exportedSpki = await crypto.subtle.exportKey("spki", publicKey)
+  record.publicKeyRaw = btoa(String.fromCharCode(...new Uint8Array(exportedSpki)))
+  if (typeof localStorage !== "undefined") {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
   }
-
-  // Re-import public keys
-  const { importPublicKey, importSigningPublicKey } = await import("./crypto")
-
-  // Import ECDH public key — should always succeed after migration
-  logger.info("identity", `loginIdentity: importing ECDH public key... (publicKeyRaw length=${record.publicKeyRaw?.length || 0})`)
-  let publicKey: CryptoKey
-  try {
-    publicKey = await importPublicKey(record.publicKeyRaw)
-    logger.info("identity", "loginIdentity: ECDH public key imported successfully")
-  } catch {
-    // This should not happen after migration, but handle as fallback
-    logger.error("identity", "loginIdentity: ECDH public key import failed even after migration")
-    throw new Error("Failed to import ECDH public key. Please re-register your account.")
-  }
+  logger.info("identity", "loginIdentity: ECDH public key derived and record updated successfully")
 
   // Import signing public key — may fail if stale data from pre-fix registration.
   // If import fails, derive the public key from the already-unwrapped private key
   // by exporting as JWK and re-importing as ECDSA public key.
   let signingPublicKey: CryptoKey
   try {
+    const { importSigningPublicKey } = await import("./crypto")
     logger.info("identity", `loginIdentity: importing ECDSA signing public key (signingPublicKeyRaw length=${record.signingPublicKeyRaw?.length || 0})...`)
     signingPublicKey = await importSigningPublicKey(record.signingPublicKeyRaw)
     logger.info("identity", "loginIdentity: ECDSA signing public key imported successfully")
@@ -431,27 +434,30 @@ export async function importIdentityBundle(
     throw new Error("Wrong secret key for signing bundle.")
   }
 
-  const { importPublicKey, importSigningPublicKey } = await import("./crypto")
-
-  let publicKey: CryptoKey
-  try {
-    publicKey = await importPublicKey(record.publicKeyRaw)
-  } catch {
-    // Should not happen after ECDH migration, but handle as fallback
-    throw new Error("Failed to import ECDH public key from bundle.")
-  }
+  // Derive public keys directly from the unwrapped private keys (guaranteed to match)
+  const privateKeyJwk = await crypto.subtle.exportKey("jwk", privateKey)
+  delete (privateKeyJwk as Record<string, unknown>).d
+  const { d: _, ...publicJwk } = privateKeyJwk
+  const publicKey = await crypto.subtle.importKey(
+    "jwk",
+    publicJwk as JsonWebKey,
+    { name: "ECDH", namedCurve: "P-256" },
+    true,
+    ["deriveKey"]
+  )
 
   let signingPublicKey: CryptoKey
   try {
+    const { importSigningPublicKey } = await import("./crypto")
     signingPublicKey = await importSigningPublicKey(record.signingPublicKeyRaw)
   } catch {
     // Derive signing public key from the already-unwrapped private key
     const jwk = await crypto.subtle.exportKey("jwk", signingPrivateKey)
     delete (jwk as Record<string, unknown>).d
-    const { d: _, ...publicJwk } = jwk
+    const { d: _, ...publicJwk2 } = jwk
     signingPublicKey = await crypto.subtle.importKey(
       "jwk",
-      publicJwk as JsonWebKey,
+      publicJwk2 as JsonWebKey,
       { name: "ECDSA", namedCurve: "P-256" },
       true,
       ["verify"]
