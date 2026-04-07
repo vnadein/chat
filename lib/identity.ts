@@ -244,14 +244,39 @@ export async function loginIdentity(
 
   // Re-import public keys
   const { importPublicKey, importSigningPublicKey } = await import("./crypto")
-  logger.info("identity", `loginIdentity: importing ECDH public key... (publicKeyRaw length=${record.publicKeyRaw?.length || 0}, first 20 chars: ${record.publicKeyRaw?.slice(0, 20) || 'undefined'})`)
+
+  // Import ECDH public key — may fail if stale ECDSA key from pre-fix registration
+  logger.info("identity", `loginIdentity: importing ECDH public key... (publicKeyRaw length=${record.publicKeyRaw?.length || 0})`)
   let publicKey: CryptoKey
   try {
     publicKey = await importPublicKey(record.publicKeyRaw)
     logger.info("identity", "loginIdentity: ECDH public key imported successfully")
-  } catch (err) {
-    logger.error("identity", `loginIdentity: ECDH public key import failed. publicKeyRaw='${record.publicKeyRaw}'`, err)
-    throw err
+  } catch {
+    // publicKeyRaw contains an ECDSA key from pre-fix registration.
+    // Derive the correct ECDH public key from the already-unwrapped ECDH private key.
+    logger.info("identity", "loginIdentity: ECDH public key import failed (stale ECDSA key), deriving from private key...")
+    try {
+      const jwk = await crypto.subtle.exportKey("jwk", privateKey)
+      delete (jwk as Record<string, unknown>).d
+      const { d: _, ...publicJwk } = jwk
+      publicKey = await crypto.subtle.importKey(
+        "jwk",
+        publicJwk as JsonWebKey,
+        { name: "ECDH", namedCurve: "P-256" },
+        true,
+        ["deriveKey"]
+      )
+      // Update stored record
+      const exported = await crypto.subtle.exportKey("spki", publicKey)
+      record.publicKeyRaw = btoa(String.fromCharCode(...new Uint8Array(exported)))
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
+      }
+      logger.info("identity", "loginIdentity: derived ECDH public key from private key, updated record")
+    } catch (deriveErr) {
+      logger.error("identity", "loginIdentity: failed to derive ECDH public key from private key", deriveErr)
+      throw new Error("Failed to derive ECDH public key. Please re-register your account.")
+    }
   }
 
   // Import signing public key — may fail if stale data from pre-fix registration.
