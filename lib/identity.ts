@@ -244,9 +244,15 @@ export async function loginIdentity(
 
   // Re-import public keys
   const { importPublicKey, importSigningPublicKey } = await import("./crypto")
-  logger.info("identity", "loginIdentity: importing ECDH public key...")
-  const publicKey = await importPublicKey(record.publicKeyRaw)
-  logger.info("identity", "loginIdentity: ECDH public key imported successfully")
+  logger.info("identity", `loginIdentity: importing ECDH public key... (publicKeyRaw length=${record.publicKeyRaw?.length || 0}, first 20 chars: ${record.publicKeyRaw?.slice(0, 20) || 'undefined'})`)
+  let publicKey: CryptoKey
+  try {
+    publicKey = await importPublicKey(record.publicKeyRaw)
+    logger.info("identity", "loginIdentity: ECDH public key imported successfully")
+  } catch (err) {
+    logger.error("identity", `loginIdentity: ECDH public key import failed. publicKeyRaw='${record.publicKeyRaw}'`, err)
+    throw err
+  }
 
   // Import signing public key — may fail if stale data from pre-fix registration.
   // If import fails, derive the public key from the already-unwrapped private key
