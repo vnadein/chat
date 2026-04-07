@@ -139,66 +139,33 @@ async function unwrapPrivateKey(
 }
 
 /**
- * Check if an imported ECDH private key is healthy and can be used for
- * deriveKey operations. Instead of JWK export/import (which can fail on
- * browsers strict about key_ops), we test the key directly by attempting
- * a deriveKey with a known public key.
+ * Reverse: AES-GCM decrypt the blob, then re-import the raw PKCS8 bytes as an ECDSA signing key.
  */
-async function isEcdhKeyHealthy(privateKey: CryptoKey): Promise<boolean> {
-  try {
-    // The simplest health check: can we export as PKCS8? (validates extractable)
-    const pkcs8 = await crypto.subtle.exportKey("pkcs8", privateKey)
-    if (pkcs8.byteLength < 120) return false // ECDH P-256 PKCS8 should be ~138 bytes
-
-    // Re-import the PKCS8 to confirm the key structure is valid
-    const reimported = await crypto.subtle.importKey(
-      "pkcs8",
-      pkcs8,
-      { name: "ECDH", namedCurve: "P-256" },
-      true,
-      ["deriveKey", "deriveBits"]
-    )
-
-    return reimported.extractable === true
-  } catch (err) {
-    logger.info("identity", `isEcdhKeyHealthy: key is unhealthy: ${err instanceof Error ? err.message : String(err)}`)
-    return false
-  }
+async function unwrapSigningPrivateKey(
+  wrappedBase64: string,
+  secretKey: string,
+  salt: Uint8Array
+): Promise<CryptoKey> {
+  const encKey = await deriveEncryptionKey(secretKey, salt)
+  const data = Uint8Array.from(atob(wrappedBase64), (c) => c.charCodeAt(0))
+  const iv = data.slice(0, 12)
+  const ciphertext = data.slice(12)
+  const pkcs8 = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, encKey, ciphertext)
+  const key = await crypto.subtle.importKey(
+    "pkcs8",
+    pkcs8,
+    { name: "ECDSA", namedCurve: "P-256" },
+    true,
+    ["sign"]
+  )
+  return key
 }
 
 /**
- * Migrate a buggy ECDH key pair to a new, healthy one.
- * Generates a new ECDH key pair, wraps the private key with the same
- * secretKey + salt, and updates the record with the new public key.
+ * Check if an ECDH private key is healthy (extractable).
  */
-async function migrateEcdhKeyPair(
-  record: IdentityRecord,
-  secretKey: string,
-  salt: Uint8Array
-): Promise<{ record: IdentityRecord; keyPair: KeyPair }> {
-  logger.info("identity", "migrateEcdhKeyPair: generating new ECDH key pair...")
-  const newKeyPair = await generateKeyPair()
-  logger.info("identity", `migrateEcdhKeyPair: new key generated, publicKeyRaw length=${newKeyPair.publicKeyRaw.length}, first 20 chars=${newKeyPair.publicKeyRaw.slice(0, 20)}`)
-
-  // Wrap the new private key with the same secretKey + salt
-  const newWrappedPrivateKey = await wrapPrivateKey(newKeyPair.privateKey, secretKey, salt)
-  logger.info("identity", `migrateEcdhKeyPair: new private key wrapped, wrapped length=${newWrappedPrivateKey.length}`)
-
-  // Update the record
-  record.publicKeyRaw = newKeyPair.publicKeyRaw
-  record.wrappedPrivateKey = newWrappedPrivateKey
-  logger.info("identity", `migrateEcdhKeyPair: record updated, record.publicKeyRaw length=${record.publicKeyRaw.length}`)
-  
-  // Verify the new key is actually importable
-  try {
-    const { importPublicKey } = await import("./crypto")
-    const testKey = await importPublicKey(record.publicKeyRaw)
-    logger.info("identity", `migrateEcdhKeyPair: verification import succeeded, testKey extractable=${testKey.extractable}`)
-  } catch (verifyErr) {
-    logger.error("identity", `migrateEcdhKeyPair: verification import FAILED: ${verifyErr instanceof Error ? verifyErr.message : String(verifyErr)}`)
-  }
-
-  return { record, keyPair: newKeyPair }
+function isKeyExtractable(privateKey: CryptoKey): boolean {
+  return privateKey.extractable === true
 }
 
 // ── Register ─────────────────────────────────────────────────────────────────
@@ -292,7 +259,7 @@ export async function loginIdentity(
   try {
     if (record.wrappedSigningKey) {
       logger.info("identity", "loginIdentity: Step 2 - unwrapping ECDSA signing key...")
-      signingPrivateKey = await unwrapPrivateKey(record.wrappedSigningKey, secretKey, salt)
+      signingPrivateKey = await unwrapSigningPrivateKey(record.wrappedSigningKey, secretKey, salt)
       logger.info("identity", "loginIdentity: Step 2 - ECDSA key unwrapped successfully")
     } else {
       throw new Error("No wrapped signing key — migration needed")
@@ -361,17 +328,9 @@ export async function importIdentityBundle(
     throw new Error("Wrong secret key for this identity bundle.")
   }
 
-  // Check if the ECDH key needs migration (from buggy old generateKeyPair)
-  const keyHealthy = await isEcdhKeyHealthy(privateKey)
-  if (!keyHealthy) {
-    const migrated = await migrateEcdhKeyPair(record, secretKey, salt)
-    record = migrated.record
-    privateKey = migrated.keyPair.privateKey
-  }
-
   try {
     if (record.wrappedSigningKey) {
-      signingPrivateKey = await unwrapPrivateKey(record.wrappedSigningKey, secretKey, salt)
+      signingPrivateKey = await unwrapSigningPrivateKey(record.wrappedSigningKey, secretKey, salt)
     } else {
       // Migration: bundle without signing key — generate new one
       const newSigning = await generateSigningKeyPair()
