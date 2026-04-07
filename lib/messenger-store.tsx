@@ -813,7 +813,12 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         logger.error("messenger-store", `[finalizeRegistration] identity mismatch: stored=${stored?.username ?? 'none'}, pending=${pendingUsername}`);
         return;
       }
+
+      logger.info("messenger-store", `[finalizeRegistration] Starting for user: ${stored.username}`);
+
       let secretKey = await secureGet("secretKey");
+      logger.info("messenger-store", `[finalizeRegistration] secureGet result: ${secretKey ? 'found' : 'null'}`);
+
       // Fallback: if secureGet returned null (e.g. HMR cleared wrappingKey),
       // try to recover secretKey from sessionStorage where pending registration is stored.
       if (!secretKey) {
@@ -822,7 +827,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
           if (pendingRaw) {
             const pending = JSON.parse(pendingRaw) as { secretKey?: string };
             if (pending.secretKey) {
-              logger.info("messenger-store", "[finalizeRegistration] Recovered secretKey from sessionStorage after secureGet failure");
+              logger.info("messenger-store", "[finalizeRegistration] Recovered secretKey from sessionStorage");
               await secureInit(pending.secretKey);
               await secureSet("secretKey", pending.secretKey);
               secretKey = pending.secretKey;
@@ -835,8 +840,22 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
       if (!secretKey) {
         throw new Error("Secret key not found in secure storage. Please reload the page and try again.");
       }
+
+      logger.info("messenger-store", "[finalizeRegistration] Calling secureInit...");
       await secureInit(secretKey);
-      const { keyPair, signingKeyPair } = await loginIdentity(stored.username, secretKey);
+      logger.info("messenger-store", "[finalizeRegistration] Calling loginIdentity...");
+
+      let keyPair, signingKeyPair;
+      try {
+        const result = await loginIdentity(stored.username, secretKey);
+        keyPair = result.keyPair;
+        signingKeyPair = result.signingKeyPair;
+      } catch (err) {
+        logger.error("messenger-store", `[finalizeRegistration] loginIdentity failed: ${err instanceof Error ? err.message : String(err)}`);
+        throw err;
+      }
+
+      logger.info("messenger-store", "[finalizeRegistration] Calling startSession...");
       await startSession(stored, keyPair, signingKeyPair);
       setPendingUsername(null);
       // Clean up pending refs (may already be undefined after HMR)
@@ -844,6 +863,7 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
         delete (peerManager as unknown as Record<string, unknown>)._pendingKeyPair;
         delete (peerManager as unknown as Record<string, unknown>)._pendingSigningKeyPair;
       } catch { /* ignore */ }
+      logger.info("messenger-store", "[finalizeRegistration] Complete!");
     },
     [startSession, pendingUsername]
   );

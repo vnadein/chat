@@ -19,6 +19,7 @@
 
 import { generateKeyPair, generateSigningKeyPair, type KeyPair, type SigningKeyPair } from "./crypto"
 import { split, combine, shareToBase64, shareFromBase64, type Share } from "./shamir"
+import { logger } from "./logger"
 
 // Re-export for external use
 export { split, combine, shareToBase64, shareFromBase64, type Share }
@@ -200,22 +201,21 @@ export async function loginIdentity(
   // Step 1: Unwrap ECDH private key — this validates the secretKey
   try {
     privateKey = await unwrapPrivateKey(record.wrappedPrivateKey, secretKey, salt)
-  } catch {
+  } catch (err) {
+    logger.error("identity", `unwrap ECDH key failed: ${err instanceof Error ? err.message : String(err)}`)
     throw new Error("Wrong secret key. Please try again.")
   }
 
   // Step 2: Unwrap or migrate ECDSA signing key
-  // If wrappedSigningKey exists but fails to unwrap, it may be corrupted from a
-  // previous failed login attempt — regenerate rather than report wrong secret key
-  // (The secretKey was already validated by successful ECDH unwrap above)
   try {
     if (record.wrappedSigningKey) {
       signingPrivateKey = await unwrapPrivateKey(record.wrappedSigningKey, secretKey, salt)
     } else {
       throw new Error("No wrapped signing key — migration needed")
     }
-  } catch {
+  } catch (err) {
     // Migration: regenerate signing key and re-wrap it
+    logger.info("identity", `ECDSA signing key migration needed: ${err instanceof Error ? err.message : String(err)}`)
     const newSigning = await generateSigningKeyPair()
     signingPrivateKey = newSigning.privateKey
     record.signingPublicKeyRaw = newSigning.publicKeyRaw

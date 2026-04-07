@@ -52,7 +52,12 @@ export async function secureInit(pin: string): Promise<boolean> {
   try {
     wrappingKey = await deriveWrappingKey(pin)
     return true
-  } catch {
+  } catch (err) {
+    import("./logger").then(({ logger }) => {
+      logger.error("secure-storage", `secureInit failed: ${err instanceof Error ? err.message : String(err)}`)
+    }).catch(() => {
+      console.error("[secure-storage] secureInit failed:", err)
+    })
     wrappingKey = null
     return false
   }
