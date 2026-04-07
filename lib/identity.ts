@@ -80,6 +80,7 @@ export function generateSecretKey(): string {
  */
 async function deriveEncryptionKey(secretKey: string, salt: Uint8Array): Promise<CryptoKey> {
   const raw = new TextEncoder().encode(secretKey.replace(/-/g, ""))
+  logger.debug("identity", `deriveEncryptionKey: raw key length=${raw.length}, salt length=${salt.length}`)
   const base = await crypto.subtle.importKey("raw", raw, "PBKDF2", false, ["deriveKey"])
   return crypto.subtle.deriveKey(
     { name: "PBKDF2", salt, iterations: 200_000, hash: "SHA-256" },
@@ -95,10 +96,14 @@ async function deriveEncryptionKey(secretKey: string, salt: Uint8Array): Promise
  * Returns base64( iv[12] + ciphertext ).
  */
 async function wrapPrivateKey(privateKey: CryptoKey, secretKey: string, salt: Uint8Array): Promise<string> {
+  logger.info("identity", "wrapPrivateKey: starting...")
   const encKey = await deriveEncryptionKey(secretKey, salt)
+  logger.info("identity", "wrapPrivateKey: derived encryption key")
   const pkcs8 = await crypto.subtle.exportKey("pkcs8", privateKey)
+  logger.info("identity", `wrapPrivateKey: exported PKCS8 key, length=${pkcs8.byteLength}`)
   const iv = crypto.getRandomValues(new Uint8Array(12))
   const ciphertext = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, encKey, pkcs8)
+  logger.info("identity", `wrapPrivateKey: encrypted, ciphertext length=${ciphertext.byteLength}`)
   const out = new Uint8Array(12 + ciphertext.byteLength)
   out.set(iv, 0)
   out.set(new Uint8Array(ciphertext), 12)
@@ -113,18 +118,24 @@ async function unwrapPrivateKey(
   secretKey: string,
   salt: Uint8Array
 ): Promise<CryptoKey> {
+  logger.info("identity", "unwrapPrivateKey: starting...")
   const encKey = await deriveEncryptionKey(secretKey, salt)
+  logger.info("identity", "unwrapPrivateKey: derived encryption key")
   const data = Uint8Array.from(atob(wrappedBase64), (c) => c.charCodeAt(0))
   const iv = data.slice(0, 12)
   const ciphertext = data.slice(12)
+  logger.info("identity", `unwrapPrivateKey: data length=${data.length}, iv length=${iv.length}, ciphertext length=${ciphertext.byteLength || ciphertext.length}`)
   const pkcs8 = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, encKey, ciphertext)
-  return crypto.subtle.importKey(
+  logger.info("identity", `unwrapPrivateKey: decrypted PKCS8, length=${pkcs8.byteLength}`)
+  const key = await crypto.subtle.importKey(
     "pkcs8",
     pkcs8,
     { name: "ECDH", namedCurve: "P-256" },
     true,
     ["deriveKey"]
   )
+  logger.info("identity", "unwrapPrivateKey: successfully imported ECDH key")
+  return key
 }
 
 // ── Register ─────────────────────────────────────────────────────────────────
@@ -200,22 +211,26 @@ export async function loginIdentity(
 
   // Step 1: Unwrap ECDH private key — this validates the secretKey
   try {
+    logger.info("identity", "loginIdentity: Step 1 - unwrapping ECDH private key...")
     privateKey = await unwrapPrivateKey(record.wrappedPrivateKey, secretKey, salt)
+    logger.info("identity", "loginIdentity: Step 1 - ECDH key unwrapped successfully")
   } catch (err) {
-    logger.error("identity", `unwrap ECDH key failed: ${err instanceof Error ? err.message : String(err)}`)
+    logger.error("identity", `loginIdentity: unwrap ECDH key failed: ${err instanceof Error ? err.message : String(err)}`)
     throw new Error("Wrong secret key. Please try again.")
   }
 
   // Step 2: Unwrap or migrate ECDSA signing key
   try {
     if (record.wrappedSigningKey) {
+      logger.info("identity", "loginIdentity: Step 2 - unwrapping ECDSA signing key...")
       signingPrivateKey = await unwrapPrivateKey(record.wrappedSigningKey, secretKey, salt)
+      logger.info("identity", "loginIdentity: Step 2 - ECDSA key unwrapped successfully")
     } else {
       throw new Error("No wrapped signing key — migration needed")
     }
   } catch (err) {
     // Migration: regenerate signing key and re-wrap it
-    logger.info("identity", `ECDSA signing key migration needed: ${err instanceof Error ? err.message : String(err)}`)
+    logger.info("identity", `loginIdentity: Step 2 - ECDSA signing key migration needed: ${err instanceof Error ? err.message : String(err)}`)
     const newSigning = await generateSigningKeyPair()
     signingPrivateKey = newSigning.privateKey
     record.signingPublicKeyRaw = newSigning.publicKeyRaw
@@ -224,6 +239,7 @@ export async function loginIdentity(
     if (typeof localStorage !== "undefined") {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
     }
+    logger.info("identity", "loginIdentity: Step 2 - ECDSA key migrated and saved")
   }
 
   // Re-import public keys
