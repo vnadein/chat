@@ -92,6 +92,15 @@ export function Onboarding() {
     }
   }, [initialized, pendingUsername]);
 
+  // Reset initialization ref on logout so ResumeView is shown
+  useEffect(() => {
+    const handler = () => {
+      hasInitializedRef.current = false;
+    };
+    window.addEventListener("jimmix:logout", handler);
+    return () => window.removeEventListener("jimmix:logout", handler);
+  }, []);
+
   const handleRecovered = (secretKey: string) => {
     // Auto-fill the recovered key in login form
     setView("login");
@@ -530,17 +539,29 @@ function RegisterPinView({ setView }: { setView: (v: View) => void }) {
     try {
       const { wrappedKey, salt, hint } = await wrapSecretKey(secretKey, pin);
       storePinAuth(wrappedKey, salt, hint);
-      setPendingRegister(null);
+      // CRITICAL: finalizeRegistration FIRST, only clear pending on success.
+      // If we clear pending first and finalizeRegistration fails (e.g. HMR),
+      // no view can render → blank screen.
       await finalizeRegistration();
+      setPendingRegister(null);
     } catch (e) {
       setError((e as Error).message);
       setLoading(false);
+      // Do NOT clear pending — user can retry with the same secretKey
     }
   };
 
   const handleSkip = async () => {
-    setPendingRegister(null);
-    await finalizeRegistration();
+    setLoading(true);
+    setError("");
+    try {
+      // CRITICAL: finalizeRegistration FIRST, only clear pending on success
+      await finalizeRegistration();
+      setPendingRegister(null);
+    } catch (e) {
+      setError((e as Error).message);
+      setLoading(false);
+    }
   };
 
   return (
@@ -612,15 +633,21 @@ function RegisterPinView({ setView }: { setView: (v: View) => void }) {
   );
 }
 
-// ── Login (sign in with username + key) ───────────────────────────────────────
+// ── Login (sign in with username + key or PIN) ───────────────────────────────
 
 function LoginView({ setView, onRecover }: { setView: (v: View) => void; onRecover: () => void }) {
-  const { login } = useMessenger();
+  const { login, resume } = useMessenger();
   const [username, setUsername] = useState("");
   const [secretKey, setSecretKey] = useState("");
   const [show, setShow] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+
+  // Check if PIN auth is available for this device
+  const usePin = hasPinAuth();
+  const pinHint = getPinHint();
+  const [pin, setPin] = useState("");
+  const [usePinLogin, setUsePinLogin] = useState(usePin);
 
   // Auto-fill recovered key if available
   useEffect(() => {
@@ -634,13 +661,24 @@ function LoginView({ setView, onRecover }: { setView: (v: View) => void; onRecov
   const handleLogin = async () => {
     const clean = username.replace(/^@+/, "").toLowerCase().replace(/[^a-z0-9_]/g, "");
     if (!clean) { setError("Enter your username"); return; }
-    if (!secretKey.trim()) { setError("Enter your secret key"); return; }
+
     setLoading(true);
     setError("");
     try {
-      await login(clean, secretKey.trim());
+      if (usePinLogin) {
+        // PIN-based login
+        if (!pin || pin.length !== 6) { setError("Enter your 6-digit PIN"); setLoading(false); return; }
+        const authData = getPinAuthData();
+        if (!authData) { setError("PIN data not found on this device"); setLoading(false); return; }
+        const key = await unwrapSecretKey(authData.wrappedKey, authData.salt, pin);
+        await resume(key);
+      } else {
+        // Secret key login
+        if (!secretKey.trim()) { setError("Enter your secret key"); setLoading(false); return; }
+        await login(clean, secretKey.trim());
+      }
     } catch (e) {
-      setError((e as Error).message);
+      setError(usePinLogin ? "Incorrect PIN. Try again or use your secret key." : (e as Error).message);
       setLoading(false);
     }
   };
@@ -656,8 +694,20 @@ function LoginView({ setView, onRecover }: { setView: (v: View) => void; onRecov
 
       <h2 className="text-base font-semibold text-foreground mb-1">Sign in</h2>
       <p className="text-xs text-muted-foreground mb-4">
-        Enter your username and secret key to restore your identity on this device.
+        {usePinLogin
+          ? "Use your PIN or switch to secret key login."
+          : "Enter your username and secret key to restore your identity on this device."}
       </p>
+
+      {usePin && (
+        <button
+          type="button"
+          onClick={() => setUsePinLogin(!usePinLogin)}
+          className="mb-3 text-xs text-primary hover:underline"
+        >
+          {usePinLogin ? "Use secret key instead" : "Use PIN instead"}
+        </button>
+      )}
 
       <label className="block text-xs font-medium text-foreground mb-1.5">Username</label>
       <div className="flex items-center rounded-xl border border-input bg-background px-3 py-2.5 focus-within:ring-2 focus-within:ring-ring transition mb-3">
@@ -673,15 +723,36 @@ function LoginView({ setView, onRecover }: { setView: (v: View) => void; onRecov
         />
       </div>
 
-      <SecretKeyInput
-        value={secretKey}
-        show={show}
-        onToggle={() => setShow(!show)}
-        onChange={(v) => { setSecretKey(v); setError(""); }}
-        onEnter={handleLogin}
-        placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
-        label="Secret key"
-      />
+      {usePinLogin ? (
+        <>
+          <label className="block text-xs font-medium text-foreground mb-1.5">PIN</label>
+          <input
+            type="text"
+            inputMode="numeric"
+            value={pin}
+            onChange={(e) => { setPin(e.target.value.replace(/\D/g, "").slice(0, 6)); setError(""); }}
+            onKeyDown={(e) => e.key === "Enter" && handleLogin()}
+            placeholder="Enter 6-digit PIN"
+            maxLength={6}
+            className="w-full rounded-xl border border-input bg-background px-3 py-2.5 text-sm text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring transition mb-2 tracking-[0.5em] text-center font-mono"
+          />
+          {pinHint && (
+            <p className="text-xxs text-muted-foreground mb-3">
+              Hint: your key starts with <strong className="text-foreground font-mono">{pinHint}</strong>
+            </p>
+          )}
+        </>
+      ) : (
+        <SecretKeyInput
+          value={secretKey}
+          show={show}
+          onToggle={() => setShow(!show)}
+          onChange={(v) => { setSecretKey(v); setError(""); }}
+          onEnter={handleLogin}
+          placeholder="XXXX-XXXX-XXXX-XXXX-XXXX-XXXX"
+          label="Secret key"
+        />
+      )}
       {error && <ErrorMsg text={error} />}
 
       <button

@@ -804,15 +804,37 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
 
   const finalizeRegistration = useCallback(
     async () => {
-      if (!pendingUsername) return;
+      if (!pendingUsername) {
+        logger.error("messenger-store", "[finalizeRegistration] pendingUsername is null — registration flow incomplete");
+        return;
+      }
       const stored = loadStoredIdentity();
-      if (!stored || stored.username !== pendingUsername) return;
-      // IMPORTANT: Re-derive keys from stored identity, NOT from in-memory CryptoKey refs.
-      // CryptoKey objects are non-serializable and get lost on HMR/module reload.
-      // The secretKey was already saved to secure storage in register(), so we can
-      // unwrap the keys from the stored identity just like a normal login.
-      const secretKey = await secureGet("secretKey");
-      if (!secretKey) throw new Error("Secret key not found in secure storage. Registration incomplete.");
+      if (!stored || stored.username !== pendingUsername) {
+        logger.error("messenger-store", `[finalizeRegistration] identity mismatch: stored=${stored?.username ?? 'none'}, pending=${pendingUsername}`);
+        return;
+      }
+      let secretKey = await secureGet("secretKey");
+      // Fallback: if secureGet returned null (e.g. HMR cleared wrappingKey),
+      // try to recover secretKey from sessionStorage where pending registration is stored.
+      if (!secretKey) {
+        try {
+          const pendingRaw = typeof sessionStorage !== "undefined" ? sessionStorage.getItem("jimmix:pending-registration") : null;
+          if (pendingRaw) {
+            const pending = JSON.parse(pendingRaw) as { secretKey?: string };
+            if (pending.secretKey) {
+              logger.info("messenger-store", "[finalizeRegistration] Recovered secretKey from sessionStorage after secureGet failure");
+              await secureInit(pending.secretKey);
+              await secureSet("secretKey", pending.secretKey);
+              secretKey = pending.secretKey;
+            }
+          }
+        } catch (err) {
+          logger.error("messenger-store", "[finalizeRegistration] Failed to recover secretKey from sessionStorage", err);
+        }
+      }
+      if (!secretKey) {
+        throw new Error("Secret key not found in secure storage. Please reload the page and try again.");
+      }
       await secureInit(secretKey);
       const { keyPair, signingKeyPair } = await loginIdentity(stored.username, secretKey);
       await startSession(stored, keyPair, signingKeyPair);
@@ -894,6 +916,11 @@ export function MessengerProvider({ children }: { children: React.ReactNode }) {
     setSignalingConnected(false);
     if (currentMyId) {
       await clearAllDataForOwner(currentMyId);
+    }
+    // Notify Onboarding component to reset its initialization ref
+    // so ResumeView is shown after logout
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new Event("jimmix:logout"));
     }
   }, [myId]);
 
