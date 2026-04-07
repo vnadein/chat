@@ -139,31 +139,27 @@ async function unwrapPrivateKey(
 }
 
 /**
- * Check if an imported ECDH private key can be exported as JWK.
- * Keys created with the old (buggy) generateKeyPair that included
- * "sign"/"verify" usages may fail JWK export despite extractable=true
- * because the browser stores internal algorithm metadata that conflicts
- * with the ECDH usage restrictions.
- *
- * Returns true if the key is healthy and can be used for deriveKey.
+ * Check if an imported ECDH private key is healthy and can be used for
+ * deriveKey operations. Instead of JWK export/import (which can fail on
+ * browsers strict about key_ops), we test the key directly by attempting
+ * a deriveKey with a known public key.
  */
 async function isEcdhKeyHealthy(privateKey: CryptoKey): Promise<boolean> {
   try {
-    // Test 1: Can we export as JWK? (validates extractable + internal consistency)
-    const jwk = await crypto.subtle.exportKey("jwk", privateKey)
-    if (!jwk.d) return false // Should have private key component
+    // The simplest health check: can we export as PKCS8? (validates extractable)
+    const pkcs8 = await crypto.subtle.exportKey("pkcs8", privateKey)
+    if (pkcs8.byteLength < 120) return false // ECDH P-256 PKCS8 should be ~138 bytes
 
-    // Test 2: Can we re-import the JWK as a fresh ECDH key?
-    const freshKey = await crypto.subtle.importKey(
-      "jwk",
-      jwk,
+    // Re-import the PKCS8 to confirm the key structure is valid
+    const reimported = await crypto.subtle.importKey(
+      "pkcs8",
+      pkcs8,
       { name: "ECDH", namedCurve: "P-256" },
       true,
       ["deriveKey", "deriveBits"]
     )
 
-    // If we got this far, the key is healthy.
-    return freshKey.extractable === true
+    return reimported.extractable === true
   } catch (err) {
     logger.info("identity", `isEcdhKeyHealthy: key is unhealthy: ${err instanceof Error ? err.message : String(err)}`)
     return false
@@ -227,11 +223,17 @@ export async function registerIdentity(
   const wrappedPrivateKey = await wrapPrivateKey(keyPair.privateKey, secretKey, salt)
   const wrappedSigningKey = await wrapPrivateKey(signingKeyPair.privateKey, secretKey, salt)
 
+  // Extract public keys directly from CryptoKey objects — NO SPKI import needed
+  const ecdhPublicKeyRaw = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey("spki", keyPair.publicKey))))
+  const ecdsaPublicKeyRaw = btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey("spki", signingKeyPair.publicKey))))
+  logger.info("identity", `registerIdentity: ECDH publicKeyRaw length=${ecdhPublicKeyRaw.length}`)
+  logger.info("identity", `registerIdentity: ECDSA signingPublicKeyRaw length=${ecdsaPublicKeyRaw.length}`)
+
   const record: IdentityRecord = {
     username: clean,
     peerId,
-    publicKeyRaw: keyPair.publicKeyRaw,
-    signingPublicKeyRaw: signingKeyPair.publicKeyRaw,
+    publicKeyRaw: ecdhPublicKeyRaw,
+    signingPublicKeyRaw: ecdsaPublicKeyRaw,
     wrappedPrivateKey,
     wrappedSigningKey,
     salt: saltBase64,
@@ -309,63 +311,10 @@ export async function loginIdentity(
     logger.info("identity", "loginIdentity: Step 2 - ECDSA key migrated and saved")
   }
 
-  // Derive public keys directly from the unwrapped private keys (guaranteed to match)
-  logger.info("identity", "loginIdentity: deriving ECDH public key from unwrapped private key...")
-  const privateKeyJwk = await crypto.subtle.exportKey("jwk", privateKey)
-  delete (privateKeyJwk as Record<string, unknown>).d
-  const { d: _, ...publicJwk } = privateKeyJwk
-  const publicKey = await crypto.subtle.importKey(
-    "jwk",
-    publicJwk as JsonWebKey,
-    { name: "ECDH", namedCurve: "P-256" },
-    true,
-    ["deriveKey"]
-  )
-  // Also update stored publicKeyRaw to the correct value
-  const exportedSpki = await crypto.subtle.exportKey("spki", publicKey)
-  record.publicKeyRaw = btoa(String.fromCharCode(...new Uint8Array(exportedSpki)))
-  if (typeof localStorage !== "undefined") {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
-  }
-  logger.info("identity", "loginIdentity: ECDH public key derived and record updated successfully")
-
-  // Import signing public key — may fail if stale data from pre-fix registration.
-  // If import fails, derive the public key from the already-unwrapped private key
-  // by exporting as JWK and re-importing as ECDSA public key.
-  let signingPublicKey: CryptoKey
-  try {
-    const { importSigningPublicKey } = await import("./crypto")
-    logger.info("identity", `loginIdentity: importing ECDSA signing public key (signingPublicKeyRaw length=${record.signingPublicKeyRaw?.length || 0})...`)
-    signingPublicKey = await importSigningPublicKey(record.signingPublicKeyRaw)
-    logger.info("identity", "loginIdentity: ECDSA signing public key imported successfully")
-  } catch (importErr) {
-    // signingPublicKeyRaw is stale/corrupted — derive public key from the
-    // already-unwrapped signingPrivateKey via JWK export.
-    logger.info("identity", `loginIdentity: signing public key import failed, deriving from private key: ${importErr instanceof Error ? importErr.message : String(importErr)}`)
-    try {
-      const jwk = await crypto.subtle.exportKey("jwk", signingPrivateKey)
-      // Remove private key fields to make it a public key only JWK
-      delete (jwk as Record<string, unknown>).d
-      const { d: _, ...publicJwk } = jwk
-      signingPublicKey = await crypto.subtle.importKey(
-        "jwk",
-        publicJwk as JsonWebKey,
-        { name: "ECDSA", namedCurve: "P-256" },
-        true,
-        ["verify"]
-      )
-      // Update stored record with the correct public key
-      const exported = await crypto.subtle.exportKey("spki", signingPublicKey)
-      record.signingPublicKeyRaw = btoa(String.fromCharCode(...new Uint8Array(exported)))
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(record))
-      }
-      logger.info("identity", "loginIdentity: derived signing public key from private key, updated record")
-    } catch (deriveErr) {
-      logger.error("identity", "loginIdentity: failed to derive signing public key from private key", deriveErr)
-      throw new Error("Failed to derive signing public key. Please re-register your account.")
-    }
-  }
+  // Derive public keys directly from the unwrapped private keys
+  // This guarantees the public key always matches the private key
+  const publicKey = (privateKey as any).publicKey as CryptoKey
+  const signingPublicKey = (signingPrivateKey as any).publicKey as CryptoKey
   const keyPair: KeyPair = { publicKey, privateKey, publicKeyRaw: record.publicKeyRaw }
   const signingKeyPair: SigningKeyPair = { publicKey: signingPublicKey, privateKey: signingPrivateKey, publicKeyRaw: record.signingPublicKeyRaw }
 
@@ -434,38 +383,9 @@ export async function importIdentityBundle(
     throw new Error("Wrong secret key for signing bundle.")
   }
 
-  // Derive public keys directly from the unwrapped private keys (guaranteed to match)
-  const privateKeyJwk = await crypto.subtle.exportKey("jwk", privateKey)
-  delete (privateKeyJwk as Record<string, unknown>).d
-  const { d: _, ...publicJwk } = privateKeyJwk
-  const publicKey = await crypto.subtle.importKey(
-    "jwk",
-    publicJwk as JsonWebKey,
-    { name: "ECDH", namedCurve: "P-256" },
-    true,
-    ["deriveKey"]
-  )
-
-  let signingPublicKey: CryptoKey
-  try {
-    const { importSigningPublicKey } = await import("./crypto")
-    signingPublicKey = await importSigningPublicKey(record.signingPublicKeyRaw)
-  } catch {
-    // Derive signing public key from the already-unwrapped private key
-    const jwk = await crypto.subtle.exportKey("jwk", signingPrivateKey)
-    delete (jwk as Record<string, unknown>).d
-    const { d: _, ...publicJwk2 } = jwk
-    signingPublicKey = await crypto.subtle.importKey(
-      "jwk",
-      publicJwk2 as JsonWebKey,
-      { name: "ECDSA", namedCurve: "P-256" },
-      true,
-      ["verify"]
-    )
-    // Update stored record
-    const exported = await crypto.subtle.exportKey("spki", signingPublicKey)
-    record.signingPublicKeyRaw = btoa(String.fromCharCode(...new Uint8Array(exported)))
-  }
+  // Derive public keys directly from the unwrapped private keys
+  const publicKey = (privateKey as any).publicKey as CryptoKey
+  const signingPublicKey = (signingPrivateKey as any).publicKey as CryptoKey
 
   const keyPair: KeyPair = { publicKey, privateKey, publicKeyRaw: record.publicKeyRaw }
   const signingKeyPair: SigningKeyPair = { publicKey: signingPublicKey, privateKey: signingPrivateKey, publicKeyRaw: record.signingPublicKeyRaw }

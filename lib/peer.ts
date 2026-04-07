@@ -315,7 +315,7 @@ export class PeerManager {
             logger.info("peer", "Challenge response sent, awaiting authentication...")
           } catch (err) {
             logger.error("peer", "Failed to sign challenge:", err)
-            ws.close(1008, "Challenge signing failed")
+            ws.close(4001, "Challenge signing failed")
           }
           return  // Don't pass to handleSignal
         }
